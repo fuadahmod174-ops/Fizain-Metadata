@@ -123,51 +123,146 @@ export async function readDroppedItems(
   };
 }
 
-/**
- * Downscales an image in-memory to max 768px on the longest side at JPEG 0.78 quality.
- * Reduces 10MB raw photos down to ~45KB so 100+ images upload and process in under 1 minute,
- * and frees the decoded bitmap immediately without persisting any image bytes.
- */
-export async function compressImageForAI(file: File): Promise<{ base64: string; mimeType: string }> {
-  const maxDim = 768;
+function loadImageElement(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error(`Unable to decode ${file.name}`));
+    };
+    img.src = url;
+  });
+}
+
+function encodeNormalizedJpeg(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  maxDim: number,
+  quality: number
+): string {
+  const safeW = Math.max(1, srcW);
+  const safeH = Math.max(1, srcH);
+
+  let scale = 1;
+  const longest = Math.max(safeW, safeH);
+  if (longest > maxDim) {
+    scale = maxDim / longest;
+  } else if (longest < 128) {
+    // Upscale tiny icons/thumbnails so vision encoders can read details clearly
+    scale = Math.min(8, 256 / longest);
+  }
+
+  const drawW = Math.max(1, Math.round(safeW * scale));
+  const drawH = Math.max(1, Math.round(safeH * scale));
+
+  // Ensure both dimensions are >= 64px (many vision models reject < 28px strips/icons)
+  const canvasW = Math.max(64, drawW);
+  const canvasH = Math.max(64, drawH);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = canvasW;
+  canvas.height = canvasH;
 
   try {
-    const bitmap = await createImageBitmap(file);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D unavailable');
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvasW, canvasH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    const offsetX = Math.floor((canvasW - drawW) / 2);
+    const offsetY = Math.floor((canvasH - drawH) / 2);
+    ctx.drawImage(source, offsetX, offsetY, drawW, drawH);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    return dataUrl.split(',')[1] || '';
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/**
+ * Normalizes any image dimension or file size into a compact, vision-API-compatible JPEG:
+ * - Handles huge multi-megapixel files, tiny icons (< 64px), and ultra-wide banners
+ * - Enforces <= ~2.2MB base64 payload so all providers (Groq, Gemini, OpenRouter, etc.) accept it
+ * - Immediately closes decoded bitmaps and clears canvas buffers to keep memory flat
+ */
+export async function compressImageForAI(file: File): Promise<{ base64: string; mimeType: string }> {
+  const MAX_BASE64_CHARS = 2_200_000;
+  let bitmap: ImageBitmap | null = null;
+  let imgEl: HTMLImageElement | null = null;
+
+  try {
+    let source: CanvasImageSource;
+    let srcW: number;
+    let srcH: number;
+
     try {
-      const { width, height } = bitmap;
-      const scale = Math.min(1, maxDim / Math.max(width, height));
-      const targetW = Math.max(1, Math.round(width * scale));
-      const targetH = Math.max(1, Math.round(height * scale));
+      bitmap = await createImageBitmap(file);
+      source = bitmap;
+      srcW = bitmap.width;
+      srcH = bitmap.height;
+    } catch {
+      imgEl = await loadImageElement(file);
+      source = imgEl;
+      srcW = imgEl.naturalWidth || imgEl.width;
+      srcH = imgEl.naturalHeight || imgEl.height;
+    }
 
-      const canvas = document.createElement('canvas');
-      canvas.width = targetW;
-      canvas.height = targetH;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Canvas 2D unavailable');
+    const passes: Array<{ maxDim: number; quality: number }> = [
+      { maxDim: 768, quality: 0.78 },
+      { maxDim: 768, quality: 0.58 },
+      { maxDim: 512, quality: 0.5 },
+    ];
 
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, targetW, targetH);
-      ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+    for (const pass of passes) {
+      const base64 = encodeNormalizedJpeg(source, srcW, srcH, pass.maxDim, pass.quality);
+      if (base64.length > 0 && base64.length <= MAX_BASE64_CHARS) {
+        return { base64, mimeType: 'image/jpeg' };
+      }
+    }
 
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
-      canvas.width = 0;
-      canvas.height = 0;
-      const base64 = dataUrl.split(',')[1] || '';
-      return { base64, mimeType: 'image/jpeg' };
-    } finally {
+    const finalBase64 = encodeNormalizedJpeg(source, srcW, srcH, 384, 0.45);
+    if (finalBase64.length > 0) {
+      return { base64: finalBase64, mimeType: 'image/jpeg' };
+    }
+    throw new Error(`Empty image output for ${file.name}`);
+  } catch (decodeErr) {
+    // Only pass raw bytes when browser cannot decode (e.g. non-Safari TIFF) AND file is within provider payload limits
+    if (file.size <= 3 * 1024 * 1024) {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      let binary = '';
+      const chunkSize = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+      }
+      return {
+        base64: btoa(binary),
+        mimeType: file.type || 'image/jpeg',
+      };
+    }
+    const ext = file.name.split('.').pop()?.toUpperCase() || 'image';
+    throw new Error(
+      decodeErr instanceof Error
+        ? `${decodeErr.message} (oversized ${ext} could not be resized in browser)`
+        : `Oversized ${ext} image could not be decoded in browser`
+    );
+  } finally {
+    if (bitmap) {
       bitmap.close();
     }
-  } catch {
-    const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    if (imgEl) {
+      imgEl.src = '';
     }
-    return {
-      base64: btoa(binary),
-      mimeType: file.type || 'image/jpeg',
-    };
   }
 }
