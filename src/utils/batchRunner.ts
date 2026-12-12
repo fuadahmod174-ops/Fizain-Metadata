@@ -24,6 +24,8 @@ export interface BatchCallbacks {
 
 interface InternalKeyState extends ConnectedKey {
   consecutive429s: number;
+  slowStrikes: number;
+  inFlight: number;
 }
 
 function nowTime(): string {
@@ -79,7 +81,14 @@ export async function runHighSpeedBatch(params: {
 
   const pool: InternalKeyState[] = keys
     .filter((k) => k.enabled && k.apiKey.trim().length > 0)
-    .map((k) => ({ ...k, status: 'ready', cooldownUntil: 0, consecutive429s: 0 }));
+    .map((k) => ({
+      ...k,
+      status: 'ready',
+      cooldownUntil: 0,
+      consecutive429s: 0,
+      slowStrikes: 0,
+      inFlight: 0,
+    }));
 
   if (pool.length === 0 && useServerGeminiFallback) {
     pool.push({
@@ -92,6 +101,8 @@ export async function runHighSpeedBatch(params: {
       status: 'ready',
       requestsSucceeded: 0,
       consecutive429s: 0,
+      slowStrikes: 0,
+      inFlight: 0,
     });
   }
 
@@ -99,25 +110,21 @@ export async function runHighSpeedBatch(params: {
     throw new Error('No active AI API keys configured. Add a Gemini or free model API key first.');
   }
 
-  // Adaptive concurrency: balanced per active key so free tiers aren't flooded on image #1,
-  // while scaling up cleanly when multiple keys/providers are connected.
   const concurrency = Math.min(10, Math.max(3, pool.length * 3));
   callbacks.onLog(
     makeLog(
       'info',
-      `Batch started: ${files.length} images · ${pool.length} active route(s) · ${concurrency} workers`
+      `Batch started: ${files.length} images · ${pool.length} active route(s) · ${concurrency} workers (fastest-route priority)`
     )
   );
 
   let nextFileIdx = 0;
-  let rrKeyIdx = 0;
   let completed = 0;
   let totalRetries = 0;
   let fatalAuthStop = false;
   const results: ExtractedMetadataItem[] = [];
   const failedFiles: FailedBatchFile[] = [];
 
-  // Buffered UI flush so 1,000–5,000+ images never lag React rendering
   let pendingItems: ExtractedMetadataItem[] = [];
   const flushPendingItems = () => {
     if (pendingItems.length > 0) {
@@ -128,11 +135,34 @@ export async function runHighSpeedBatch(params: {
   };
   const flushTimer = window.setInterval(flushPendingItems, 250);
 
+  const hasFasterReadyRoute = (excludeKeyId: string, thresholdMs = 4500): boolean => {
+    const now = Date.now();
+    return pool.some(
+      (k) =>
+        k.id !== excludeKeyId &&
+        k.status !== 'exhausted' &&
+        (!k.cooldownUntil || k.cooldownUntil <= now) &&
+        (k.avgLatencyMs ?? 1600) < thresholdMs
+    );
+  };
+
+  const getFastestReadyLatency = (excludeKeyId: string): number | null => {
+    const now = Date.now();
+    const ready = pool.filter(
+      (k) =>
+        k.id !== excludeKeyId &&
+        k.status !== 'exhausted' &&
+        (!k.cooldownUntil || k.cooldownUntil <= now)
+    );
+    if (ready.length === 0) return null;
+    return Math.min(...ready.map((k) => k.avgLatencyMs ?? 1600));
+  };
+
   const pickAvailableKey = (): { key: InternalKeyState | null; waitMs: number } => {
     const now = Date.now();
-    for (let offset = 0; offset < pool.length; offset++) {
-      const idx = (rrKeyIdx + offset) % pool.length;
-      const candidate = pool[idx];
+    const ready: InternalKeyState[] = [];
+
+    for (const candidate of pool) {
       if (candidate.status === 'exhausted') continue;
       if (candidate.cooldownUntil && candidate.cooldownUntil > now) continue;
       if (
@@ -142,8 +172,17 @@ export async function runHighSpeedBatch(params: {
         candidate.status = 'ready';
         callbacks.onKeyStatusChange(candidate.id, { status: 'ready', cooldownUntil: 0 });
       }
-      rrKeyIdx = (idx + 1) % pool.length;
-      return { key: candidate, waitMs: 0 };
+      ready.push(candidate);
+    }
+
+    if (ready.length > 0) {
+      // Smart latency-aware selection: prefer fastest measured models while balancing in-flight load
+      ready.sort((a, b) => {
+        const scoreA = (a.avgLatencyMs ?? 1600) * (1 + 0.35 * a.inFlight);
+        const scoreB = (b.avgLatencyMs ?? 1600) * (1 + 0.35 * b.inFlight);
+        return scoreA - scoreB;
+      });
+      return { key: ready[0], waitMs: 0 };
     }
 
     const cooling = pool
@@ -174,8 +213,10 @@ export async function runHighSpeedBatch(params: {
 
     let errorAttempts = 0;
     let rateLimitWaits = 0;
+    let slowSwitches = 0;
     const maxErrorAttempts = 7;
     const maxRateLimitWaits = 40;
+    const maxSlowSwitches = 6;
     let lastError = 'Extraction failed';
 
     try {
@@ -202,7 +243,21 @@ export async function runHighSpeedBatch(params: {
         const reqController = new AbortController();
         const onParentAbort = () => reqController.abort();
         signal.addEventListener('abort', onParentAbort, { once: true });
-        const reqTimeout = window.setTimeout(() => reqController.abort(), 45000);
+
+        // If a faster model is ready, cut off slow requests after ~9.5s and switch to the faster model
+        const fastestOther = getFastestReadyLatency(activeKey.id);
+        const canPreemptSlow =
+          fastestOther !== null && fastestOther < 4500 && slowSwitches < maxSlowSwitches;
+        const timeoutMs = canPreemptSlow ? Math.max(8500, Math.min(12000, fastestOther * 4.5)) : 40000;
+
+        let timedOutAsSlow = false;
+        const reqTimeout = window.setTimeout(() => {
+          timedOutAsSlow = canPreemptSlow;
+          reqController.abort();
+        }, timeoutMs);
+
+        activeKey.inFlight += 1;
+        const reqStartMs = performance.now();
 
         try {
           const response = await fetch('/api/extract', {
@@ -222,6 +277,7 @@ export async function runHighSpeedBatch(params: {
             signal: reqController.signal,
           });
 
+          const elapsedMs = Math.round(performance.now() - reqStartMs);
           const rawText = await response.text().catch(() => '');
           let payload: {
             metadata?: Omit<
@@ -238,7 +294,7 @@ export async function runHighSpeedBatch(params: {
           try {
             payload = JSON.parse(rawText);
           } catch {
-            // Handle non-JSON gateway errors (e.g. Cloudflare 502/504/524 HTML) gracefully
+            // Non-JSON gateway errors (e.g. 502/504/524) handled below
           }
 
           if (!response.ok || !payload.metadata) {
@@ -256,7 +312,7 @@ export async function runHighSpeedBatch(params: {
               callbacks.onLog(
                 makeLog(
                   'warn',
-                  `Key "${activeKey.label}" failed auth (${response.status}) — switching route`
+                  `Key "${activeKey.label}" failed auth (${response.status}) — switching to next model`
                 )
               );
               errorAttempts++;
@@ -275,25 +331,18 @@ export async function runHighSpeedBatch(params: {
                 lastError: `Rate limit (${Math.round(computedCooldown / 1000)}s cooldown)`,
               });
 
-              const hasReadyBackup = pool.some(
-                (k) =>
-                  k.id !== activeKey.id &&
-                  k.status !== 'exhausted' &&
-                  (!k.cooldownUntil || k.cooldownUntil <= Date.now())
-              );
-
-              if (hasReadyBackup) {
+              if (hasFasterReadyRoute(activeKey.id, 60000)) {
                 callbacks.onLog(
                   makeLog(
                     'warn',
-                    `${activeKey.label} rate-limited on ${file.name} — rotating to backup key`
+                    `${activeKey.label} rate-limited on ${file.name} — switching to faster available model`
                   )
                 );
               } else {
                 callbacks.onLog(
                   makeLog(
                     'warn',
-                    `Free tier rate limit reached — pausing ${Math.round(
+                    `Rate limit reached — pausing ${Math.round(
                       computedCooldown / 1000
                     )}s before resuming ${file.name}`
                   )
@@ -302,7 +351,9 @@ export async function runHighSpeedBatch(params: {
               }
             } else {
               errorAttempts++;
-              const backoff = Math.min(8000, 750 * errorAttempts + Math.random() * 450);
+              // Penalize latency if error took a long time so faster routes take priority
+              activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, elapsedMs + 4000);
+              const backoff = Math.min(6000, 650 * errorAttempts + Math.random() * 350);
               callbacks.onLog(
                 makeLog(
                   'warn',
@@ -316,16 +367,60 @@ export async function runHighSpeedBatch(params: {
             continue;
           }
 
+          // Success: update EMA latency & demote persistently slow models if faster ones exist
           activeKey.consecutive429s = 0;
           activeKey.requestsSucceeded += 1;
-          callbacks.onKeyStatusChange(activeKey.id, {
-            status: 'ready',
-            cooldownUntil: 0,
-            requestsSucceeded: activeKey.requestsSucceeded,
-            lastError: undefined,
-          });
+          activeKey.avgLatencyMs =
+            activeKey.avgLatencyMs === undefined
+              ? elapsedMs
+              : Math.round(activeKey.avgLatencyMs * 0.65 + elapsedMs * 0.35);
 
-          const totalTries = errorAttempts + rateLimitWaits + 1;
+          const fastestPeer = getFastestReadyLatency(activeKey.id);
+          if (
+            fastestPeer !== null &&
+            fastestPeer < 3500 &&
+            elapsedMs > 8500
+          ) {
+            activeKey.slowStrikes += 1;
+            if (activeKey.slowStrikes >= 2) {
+              activeKey.status = 'cooldown';
+              activeKey.cooldownUntil = Date.now() + 45000;
+              callbacks.onKeyStatusChange(activeKey.id, {
+                status: 'cooldown',
+                cooldownUntil: activeKey.cooldownUntil,
+                avgLatencyMs: activeKey.avgLatencyMs,
+                requestsSucceeded: activeKey.requestsSucceeded,
+                lastError: 'Slow model — shifted to faster route',
+              });
+              callbacks.onLog(
+                makeLog(
+                  'warn',
+                  `${activeKey.label} is slow (${(elapsedMs / 1000).toFixed(
+                    1
+                  )}s) — shifting traffic to faster models`
+                )
+              );
+            } else {
+              callbacks.onKeyStatusChange(activeKey.id, {
+                status: 'ready',
+                cooldownUntil: 0,
+                avgLatencyMs: activeKey.avgLatencyMs,
+                requestsSucceeded: activeKey.requestsSucceeded,
+                lastError: undefined,
+              });
+            }
+          } else {
+            activeKey.slowStrikes = 0;
+            callbacks.onKeyStatusChange(activeKey.id, {
+              status: 'ready',
+              cooldownUntil: 0,
+              avgLatencyMs: activeKey.avgLatencyMs,
+              requestsSucceeded: activeKey.requestsSucceeded,
+              lastError: undefined,
+            });
+          }
+
+          const totalTries = errorAttempts + rateLimitWaits + slowSwitches + 1;
           const item: ExtractedMetadataItem = {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             originalFilename: file.name,
@@ -345,30 +440,56 @@ export async function runHighSpeedBatch(params: {
           callbacks.onLog(
             makeLog(
               'success',
-              `[${completed}/${files.length}] ${file.name} via ${item.modelUsed}${
-                totalTries > 1 ? ` (recovered after ${totalTries} tries)` : ''
-              }`
+              `[${completed}/${files.length}] ${file.name} via ${item.modelUsed} (${(
+                elapsedMs / 1000
+              ).toFixed(1)}s)${totalTries > 1 ? ` · recovered` : ''}`
             )
           );
           return;
         } catch (err: unknown) {
           if (signal.aborted) return;
-          errorAttempts++;
           totalRetries++;
+
+          if (timedOutAsSlow) {
+            slowSwitches++;
+            activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, timeoutMs + 5000);
+            activeKey.status = 'cooldown';
+            activeKey.cooldownUntil = Date.now() + 60000;
+            callbacks.onKeyStatusChange(activeKey.id, {
+              status: 'cooldown',
+              cooldownUntil: activeKey.cooldownUntil,
+              avgLatencyMs: activeKey.avgLatencyMs,
+              lastError: 'Slow response — moved to faster model',
+            });
+            callbacks.onLog(
+              makeLog(
+                'warn',
+                `${activeKey.label} took >${(timeoutMs / 1000).toFixed(
+                  0
+                )}s on ${file.name} — moving to faster model`
+              )
+            );
+            callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+            continue;
+          }
+
+          errorAttempts++;
           const msg =
             err instanceof Error && err.name === 'AbortError'
-              ? 'Request timeout (45s)'
+              ? 'Request timeout (40s)'
               : err instanceof Error
                 ? err.message
                 : String(err);
           lastError = msg;
-          const backoff = Math.min(6000, 800 * errorAttempts + Math.random() * 400);
+          activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, 12000);
+          const backoff = Math.min(6000, 750 * errorAttempts + Math.random() * 400);
           callbacks.onLog(
             makeLog('warn', `Retry #${errorAttempts} for ${file.name}: ${msg.slice(0, 70)}`)
           );
           callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
           await sleep(backoff, signal);
         } finally {
+          activeKey.inFlight = Math.max(0, activeKey.inFlight - 1);
           window.clearTimeout(reqTimeout);
           signal.removeEventListener('abort', onParentAbort);
         }
@@ -391,7 +512,7 @@ export async function runHighSpeedBatch(params: {
     const workerCount = Math.min(concurrency, files.length);
     const workers = Array.from({ length: workerCount }, async (_unused, workerIdx) => {
       if (workerIdx > 0) {
-        await sleep(workerIdx * 140, signal);
+        await sleep(workerIdx * 120, signal);
       }
       while (!signal.aborted && !fatalAuthStop) {
         const idx = nextFileIdx++;
@@ -411,9 +532,9 @@ export async function runHighSpeedBatch(params: {
     callbacks.onLog(
       makeLog(
         failedFiles.length > 0 ? 'warn' : 'info',
-        `Completed ${results.length}/${files.length} images in ${durationSeconds.toFixed(1)}s (${totalRetries} retries${
-          failedFiles.length > 0 ? `, ${failedFiles.length} failed` : ''
-        }).`
+        `Completed ${results.length}/${files.length} images in ${durationSeconds.toFixed(
+          1
+        )}s (${totalRetries} retries${failedFiles.length > 0 ? `, ${failedFiles.length} failed` : ''}).`
       )
     );
   }

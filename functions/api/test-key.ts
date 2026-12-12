@@ -41,6 +41,9 @@ function resolveUpstreamModelName(providerId: string, modelId?: string, customMo
   if (providerId === 'nvidia' && id === 'meta/llama-3.2-11b-vision-instruct') return 'google/gemma-3-12b-it';
   if (providerId === 'sambanova' && id === 'Llama-3.2-11B-Vision-Instruct') return 'gemma-4-31B-it';
   if (providerId === 'huggingface' && id === 'Qwen/Qwen2.5-VL-7B-Instruct') return 'Qwen/Qwen3.5-9B';
+  if (providerId === 'fireworks' && id === 'accounts/fireworks/models/llama-v3p2-11b-vision-instruct') {
+    return 'accounts/fireworks/models/qwen3-vl-30b-a3b-instruct';
+  }
   if (providerId === 'custom' && customModelName) return String(customModelName).trim();
   return id;
 }

@@ -39,6 +39,7 @@ export interface ConnectedKey {
   status: 'ready' | 'cooldown' | 'exhausted' | 'error';
   cooldownUntil?: number;
   requestsSucceeded: number;
+  avgLatencyMs?: number;
   lastError?: string;
 }
 
@@ -212,12 +213,12 @@ export const AI_MODELS: AIModelDefinition[] = [
     isFreeTier: true,
   },
   {
-    id: 'accounts/fireworks/models/llama-v3p2-11b-vision-instruct',
+    id: 'accounts/fireworks/models/qwen3-vl-30b-a3b-instruct',
     providerId: 'fireworks',
     providerName: 'Fireworks AI',
-    modelName: 'Llama 3.2 11B Vision',
+    modelName: 'Qwen3 VL 30B Vision',
     badge: 'Free Starter Credits',
-    speedNote: 'Low-latency serverless endpoint',
+    speedNote: 'Low-latency FireAttention VLM',
     apiKeyUrl: 'https://fireworks.ai/account/api-keys',
     apiKeyPlaceholder: 'fw_...',
     keyHint: 'Create an API key in Fireworks AI.',

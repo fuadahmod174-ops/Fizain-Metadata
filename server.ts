@@ -67,6 +67,9 @@ function resolveUpstreamModelName(providerId: string, modelId?: string, customMo
   if (providerId === 'nvidia' && id === 'meta/llama-3.2-11b-vision-instruct') return 'google/gemma-3-12b-it';
   if (providerId === 'sambanova' && id === 'Llama-3.2-11B-Vision-Instruct') return 'gemma-4-31B-it';
   if (providerId === 'huggingface' && id === 'Qwen/Qwen2.5-VL-7B-Instruct') return 'Qwen/Qwen3.5-9B';
+  if (providerId === 'fireworks' && id === 'accounts/fireworks/models/llama-v3p2-11b-vision-instruct') {
+    return 'accounts/fireworks/models/qwen3-vl-30b-a3b-instruct';
+  }
   if (providerId === 'custom' && customModelName) return String(customModelName).trim();
   return id;
 }
@@ -157,14 +160,35 @@ function normalizeMetadata(raw: unknown, isVectorTarget: boolean): ExtractedPayl
   };
 }
 
+function extractMessageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && 'text' in part && typeof (part as { text?: unknown }).text === 'string') {
+          return (part as { text: string }).text;
+        }
+        return '';
+      })
+      .join('\n');
+  }
+  return '';
+}
+
 function extractJsonFromText(text: string): unknown {
-  const cleaned = text.trim();
+  const withoutThink = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const cleaned = withoutThink || text.trim();
   try {
     return JSON.parse(cleaned);
   } catch {
     const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
     if (fenced && fenced[1]) {
-      return JSON.parse(fenced[1].trim());
+      try {
+        return JSON.parse(fenced[1].trim());
+      } catch {
+        // continue
+      }
     }
     const firstBrace = cleaned.indexOf('{');
     const lastBrace = cleaned.lastIndexOf('}');
@@ -345,7 +369,13 @@ app.post('/api/extract', async (req, res) => {
           : providerId === 'groq' &&
               resolvedModelName === 'meta-llama/llama-4-maverick-17b-128e-instruct'
             ? [resolvedModelName, 'meta-llama/llama-4-scout-17b-16e-instruct']
-            : [resolvedModelName];
+            : providerId === 'nvidia'
+              ? Array.from(new Set([resolvedModelName, 'google/gemma-3-12b-it', 'nvidia/nemotron-3.5-super-vl-120b-a12b']))
+              : providerId === 'huggingface'
+                ? Array.from(new Set([resolvedModelName, 'Qwen/Qwen3.5-9B', 'google/gemma-4-31B-it']))
+                : providerId === 'fireworks'
+                  ? Array.from(new Set([resolvedModelName, 'accounts/fireworks/models/qwen3-vl-8b-instruct']))
+                  : [resolvedModelName];
 
     const safeMime = typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
     let upstreamRes: Response | null = null;
@@ -374,15 +404,15 @@ app.post('/api/extract', async (req, res) => {
               ],
             },
           ],
-          max_tokens: 700,
+          max_tokens: 1200,
           temperature: 0.2,
         }),
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(30000),
       });
 
       if (upstreamRes.ok) break;
       errText = await upstreamRes.text().catch(() => '');
-      if (upstreamRes.status !== 404 && upstreamRes.status !== 400) break;
+      if (upstreamRes.status !== 404 && upstreamRes.status !== 400 && upstreamRes.status !== 410) break;
     }
 
     if (!upstreamRes || !upstreamRes.ok) {
@@ -400,10 +430,10 @@ app.post('/api/extract', async (req, res) => {
     }
 
     const data = (await upstreamRes.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{ message?: { content?: unknown } }>;
     };
-    const content = data?.choices?.[0]?.message?.content ?? '';
-    if (!content) {
+    const content = extractMessageText(data?.choices?.[0]?.message?.content);
+    if (!content.trim()) {
       return res.status(502).json({ error: 'Empty response from AI provider', retryable: true });
     }
 

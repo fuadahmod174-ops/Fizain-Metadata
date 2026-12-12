@@ -254,6 +254,7 @@ export function ModelPoolSection({
             >
               <span className="font-medium text-zinc-200 max-w-[190px] truncate">{k.label}</span>
               <span
+                title={k.lastError || ''}
                 className={`font-mono tabular-nums text-[11px] ${
                   k.status === 'ready'
                     ? 'text-emerald-400'
@@ -262,7 +263,10 @@ export function ModelPoolSection({
                       : 'text-red-400'
                 }`}
               >
-                {k.status === 'ready' && `${k.requestsSucceeded} ok`}
+                {k.status === 'ready' &&
+                  `${k.requestsSucceeded} ok${
+                    k.avgLatencyMs ? ` · ${(k.avgLatencyMs / 1000).toFixed(1)}s` : ''
+                  }`}
                 {k.status === 'cooldown' && (
                   <span className="inline-flex items-center gap-1">
                     <Clock className="w-3 h-3" /> Swap
