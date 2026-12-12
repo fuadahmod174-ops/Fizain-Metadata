@@ -65,6 +65,7 @@ export const STOCK_PLATFORMS: StockPlatformInfo[] = [
 export interface ExtractedMetadataItem {
   id: string;
   originalFilename: string;
+  customFilename?: string;
   title: string;
   description: string;
   tags: string[];
@@ -79,14 +80,14 @@ const ADOBE_CATEGORY_MAP: Record<string, number> = {
   Architecture: 2,
   Backgrounds: 8,
   Business: 3,
-  Education: 11,
-  'Food & Drink': 6,
-  Health: 13,
-  Holidays: 19,
+  Education: 15,
+  'Food & Drink': 7,
+  Health: 12,
+  Holidays: 15,
   Industrial: 10,
   Lifestyle: 12,
   Nature: 11,
-  People: 14,
+  People: 13,
   Science: 16,
   Sports: 18,
   Technology: 19,
@@ -100,6 +101,15 @@ export function convertFilenameExtension(filename: string, targetFormat: TargetF
   const lastDot = filename.lastIndexOf('.');
   const base = lastDot > 0 ? filename.slice(0, lastDot) : filename;
   return `${base}.${targetFormat}`;
+}
+
+export function resolveCsvFilename(
+  item: Pick<ExtractedMetadataItem, 'originalFilename' | 'customFilename'>,
+  targetFormat: TargetFormat
+): string {
+  const custom = item.customFilename?.trim();
+  if (custom) return custom;
+  return convertFilenameExtension(item.originalFilename, targetFormat);
 }
 
 function escapeCsvCell(value: string | number, delimiter = ','): string {
@@ -122,11 +132,20 @@ export function buildPlatformCsvContent(
   const isVectorFormat = ['eps', 'ai', 'svg', 'pdf'].includes(targetFormat);
   const rows: string[] = [];
 
+  // Prevent duplicate Filename rows (e.g. from subfolders or preview+source pairs) that break portal matching
+  const seenFilenames = new Set<string>();
+  const uniqueItems: Array<{ item: ExtractedMetadataItem; fname: string }> = [];
+  for (const item of items) {
+    const fname = resolveCsvFilename(item, targetFormat);
+    if (!fname || seenFilenames.has(fname)) continue;
+    seenFilenames.add(fname);
+    uniqueItems.push({ item, fname });
+  }
+
   switch (platformId) {
     case 'adobe_stock': {
       rows.push(toCsvRow(['Filename', 'Title', 'Keywords', 'Category', 'Releases']));
-      for (const item of items) {
-        const fname = convertFilenameExtension(item.originalFilename, targetFormat);
+      for (const { item, fname } of uniqueItems) {
         const catId = ADOBE_CATEGORY_MAP[item.category] ?? 8;
         rows.push(
           toCsvRow([
@@ -153,8 +172,7 @@ export function buildPlatformCsvContent(
           'Illustration',
         ])
       );
-      for (const item of items) {
-        const fname = convertFilenameExtension(item.originalFilename, targetFormat);
+      for (const { item, fname } of uniqueItems) {
         const isIllus =
           isVectorFormat || item.contentType === 'Vector' || item.contentType === 'Illustration'
             ? 'yes'
@@ -176,8 +194,7 @@ export function buildPlatformCsvContent(
 
     case 'istock': {
       rows.push(toCsvRow(['file name', 'title', 'description', 'keywords', 'country']));
-      for (const item of items) {
-        const fname = convertFilenameExtension(item.originalFilename, targetFormat);
+      for (const { item, fname } of uniqueItems) {
         rows.push(
           toCsvRow([
             fname,
@@ -193,8 +210,7 @@ export function buildPlatformCsvContent(
 
     case 'freepik': {
       rows.push(toCsvRow(['File name', 'Title', 'Keywords', 'Prompt', 'Model'], ';'));
-      for (const item of items) {
-        const fname = convertFilenameExtension(item.originalFilename, targetFormat);
+      for (const { item, fname } of uniqueItems) {
         rows.push(
           toCsvRow(
             [
@@ -213,8 +229,7 @@ export function buildPlatformCsvContent(
 
     case 'vecteezy': {
       rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'License']));
-      for (const item of items) {
-        const fname = convertFilenameExtension(item.originalFilename, targetFormat);
+      for (const { item, fname } of uniqueItems) {
         rows.push(
           toCsvRow([
             fname,
@@ -240,8 +255,7 @@ export function buildPlatformCsvContent(
           'Keywords',
         ])
       );
-      for (const item of items) {
-        const fname = convertFilenameExtension(item.originalFilename, targetFormat);
+      for (const { item, fname } of uniqueItems) {
         rows.push(
           toCsvRow([
             fname,
@@ -260,8 +274,7 @@ export function buildPlatformCsvContent(
     case 'others':
     default: {
       rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'Content Type', 'Category']));
-      for (const item of items) {
-        const fname = convertFilenameExtension(item.originalFilename, targetFormat);
+      for (const { item, fname } of uniqueItems) {
         const finalType = isVectorFormat ? 'Vector' : item.contentType;
         rows.push(
           toCsvRow([

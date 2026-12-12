@@ -656,8 +656,17 @@ function WorkspaceApp() {
           targetFormat={targetFormat}
           selectedPlatforms={selectedPlatforms}
           recentBatches={recentBatches}
+          onTargetFormatChange={setTargetFormat}
+          onUpdateItemFilename={(id, newFilename) =>
+            setResults((prev) =>
+              prev.map((r) => (r.id === id ? { ...r, customFilename: newFilename } : r))
+            )
+          }
           onUpdateItemTitle={(id, newTitle) =>
             setResults((prev) => prev.map((r) => (r.id === id ? { ...r, title: newTitle } : r)))
+          }
+          onRemoveResultItem={(id) =>
+            setResults((prev) => prev.filter((r) => r.id !== id))
           }
           onDownloadCsvs={() => handleDownloadCsvs()}
           onRetryFailed={handleRetryFailedFiles}

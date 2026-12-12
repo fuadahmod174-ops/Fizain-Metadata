@@ -1,7 +1,17 @@
 import { useMemo, useState } from 'react';
-import { Download, Search, Trash2, Terminal, FileSpreadsheet, History, Shield, RotateCcw } from 'lucide-react';
 import {
-  convertFilenameExtension,
+  Download,
+  Search,
+  Trash2,
+  Terminal,
+  FileSpreadsheet,
+  History,
+  Shield,
+  RotateCcw,
+  AlertTriangle,
+} from 'lucide-react';
+import {
+  resolveCsvFilename,
   type ExtractedMetadataItem,
   type StockPlatformId,
 } from '../utils/csvExporter';
@@ -22,7 +32,10 @@ interface DashboardSectionProps {
   targetFormat: TargetFormat;
   selectedPlatforms: StockPlatformId[];
   recentBatches: BatchRecord[];
+  onTargetFormatChange: (fmt: TargetFormat) => void;
+  onUpdateItemFilename: (id: string, newFilename: string) => void;
   onUpdateItemTitle: (id: string, newTitle: string) => void;
+  onRemoveResultItem: (id: string) => void;
   onDownloadCsvs: () => void;
   onRetryFailed: () => void;
   onClearSessionNow: () => void;
@@ -44,7 +57,10 @@ export function DashboardSection({
   targetFormat,
   selectedPlatforms,
   recentBatches,
+  onTargetFormatChange,
+  onUpdateItemFilename,
   onUpdateItemTitle,
+  onRemoveResultItem,
   onDownloadCsvs,
   onRetryFailed,
   onClearSessionNow,
@@ -63,13 +79,16 @@ export function DashboardSection({
   const filteredResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return results;
-    return results.filter(
-      (r) =>
+    return results.filter((r) => {
+      const csvName = resolveCsvFilename(r, targetFormat).toLowerCase();
+      return (
+        csvName.includes(q) ||
         r.originalFilename.toLowerCase().includes(q) ||
         r.title.toLowerCase().includes(q) ||
         r.tags.some((t) => t.includes(q))
-    );
-  }, [results, searchQuery]);
+      );
+    });
+  }, [results, searchQuery, targetFormat]);
 
   return (
     <section id="dashboard" className="space-y-4">
@@ -210,27 +229,53 @@ export function DashboardSection({
             </div>
           </div>
 
+          {targetFormat !== 'original' && (
+            <div className="mb-3 rounded-lg px-3 py-2 bg-amber-950/35 border border-amber-600/35 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  CSV filenames are set to <strong className="font-mono">.{targetFormat}</strong>. If you uploaded{' '}
+                  <strong className="font-mono">.jpg/.png</strong> files on Adobe Stock, switch back to Original before exporting.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onTargetFormatChange('original')}
+                className="btn-3d-dark px-2.5 py-1 rounded text-[11px] font-semibold text-white cursor-pointer shrink-0"
+              >
+                Use Original Filenames
+              </button>
+            </div>
+          )}
+
           <div className="overflow-x-auto well-3d rounded-lg max-h-72 overflow-y-auto">
-            <table className="w-full text-left border-collapse min-w-[680px]">
+            <table className="w-full text-left border-collapse min-w-[720px]">
               <thead className="sticky top-0 bg-[#070709]">
                 <tr className="border-b border-white/8 text-[11px] text-zinc-400">
-                  <th className="py-2 px-3 font-medium">CSV File</th>
+                  <th className="py-2 px-3 font-medium">CSV Filename (Editable)</th>
                   <th className="py-2 px-3 font-medium">Title (Editable)</th>
                   <th className="py-2 px-3 font-medium">Type</th>
                   <th className="py-2 px-3 font-medium text-right">Tags</th>
                   <th className="py-2 px-3 font-medium">Model</th>
+                  <th className="py-2 px-2 font-medium w-8 text-right"></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5 text-xs">
                 {filteredResults.slice(0, visibleLimit).map((row) => {
-                  const csvFilename = convertFilenameExtension(row.originalFilename, targetFormat);
+                  const csvFilename =
+                    row.customFilename !== undefined
+                      ? row.customFilename
+                      : resolveCsvFilename(row, targetFormat);
                   return (
                     <tr key={row.id} className="hover:bg-white/[0.02]">
-                      <td
-                        title={csvFilename}
-                        className="py-1.5 px-3 font-mono text-zinc-200 max-w-[260px] truncate"
-                      >
-                        {csvFilename}
+                      <td className="py-1 px-2 min-w-[200px] max-w-[260px]">
+                        <input
+                          type="text"
+                          value={csvFilename}
+                          onChange={(e) => onUpdateItemFilename(row.id, e.target.value)}
+                          title={`Original: ${row.originalFilename}`}
+                          className="w-full bg-transparent border border-transparent hover:border-white/10 focus:border-red-500/60 focus:bg-black/50 rounded px-1.5 py-0.5 font-mono text-zinc-200 focus:outline-none"
+                        />
                       </td>
                       <td className="py-1 px-3 min-w-[240px]">
                         <input
@@ -253,6 +298,16 @@ export function DashboardSection({
                       </td>
                       <td className="py-1.5 px-3 font-mono text-zinc-400 max-w-[120px] truncate">
                         {row.modelUsed}
+                      </td>
+                      <td className="py-1 px-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => onRemoveResultItem(row.id)}
+                          title="Remove from CSV export"
+                          className="p-1 rounded text-zinc-500 hover:text-red-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </td>
                     </tr>
                   );

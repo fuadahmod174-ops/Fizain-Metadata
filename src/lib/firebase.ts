@@ -156,7 +156,8 @@ export type TargetFormat =
   | 'psd'
   | 'png'
   | 'jpg'
-  | 'tiff';
+  | 'tiff'
+  | 'zip';
 
 export interface BatchRecord {
   id: string;

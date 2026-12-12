@@ -78,7 +78,7 @@ service cloud.firestore {
         && data.successCount is int
         && data.successCount >= 0
         && data.successCount <= data.totalImages
-        && data.targetFormat in ['original', 'eps', 'ai', 'svg', 'pdf', 'psd', 'png', 'jpg', 'tiff']
+        && data.targetFormat in ['original', 'eps', 'ai', 'svg', 'pdf', 'psd', 'png', 'jpg', 'tiff', 'zip']
         && data.platforms is list
         && data.platforms.size() >= 1
         && data.platforms.size() <= 10

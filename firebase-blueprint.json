@@ -71,7 +71,7 @@
         },
         "targetFormat": {
           "type": "string",
-          "enum": ["original", "eps", "ai", "svg", "pdf", "psd", "png", "jpg", "tiff"],
+          "enum": ["original", "eps", "ai", "svg", "pdf", "psd", "png", "jpg", "tiff", "zip"],
           "description": "Target filename extension for CSV export."
         },
         "platforms": {

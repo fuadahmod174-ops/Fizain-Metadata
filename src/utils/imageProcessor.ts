@@ -8,6 +8,7 @@ const SUPPORTED_EXTENSIONS = new Set([
   'avif',
   'tif',
   'tiff',
+  'svg',
 ]);
 
 export interface DetectedImageFile {
@@ -21,7 +22,7 @@ export function isSupportedImageFile(file: File): boolean {
     return true;
   }
   if (file.type && file.type.startsWith('image/')) {
-    return file.type !== 'image/svg+xml';
+    return true;
   }
   return false;
 }
@@ -209,13 +210,13 @@ export async function compressImageForAI(file: File): Promise<{ base64: string; 
     try {
       bitmap = await createImageBitmap(file);
       source = bitmap;
-      srcW = bitmap.width;
-      srcH = bitmap.height;
+      srcW = bitmap.width || 1024;
+      srcH = bitmap.height || 1024;
     } catch {
       imgEl = await loadImageElement(file);
       source = imgEl;
-      srcW = imgEl.naturalWidth || imgEl.width;
-      srcH = imgEl.naturalHeight || imgEl.height;
+      srcW = imgEl.naturalWidth || imgEl.width || 1024;
+      srcH = imgEl.naturalHeight || imgEl.height || 1024;
     }
 
     const passes: Array<{ maxDim: number; quality: number }> = [

@@ -40,6 +40,7 @@ const FORMAT_OPTIONS: Array<{ id: TargetFormat; label: string }> = [
   { id: 'png', label: '.png' },
   { id: 'jpg', label: '.jpg' },
   { id: 'tiff', label: '.tiff' },
+  { id: 'zip', label: '.zip' },
 ];
 
 function formatBytes(bytes: number): string {
@@ -324,48 +325,60 @@ export function FolderExportSection({
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-[11px] text-zinc-400 mr-1">Format:</span>
-            {FORMAT_OPTIONS.map((opt) => {
-              const active = targetFormat === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onTargetFormatChange(opt.id)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
-                    active
-                      ? 'bg-red-600 text-white border border-red-400/40'
-                      : 'well-3d text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
+        <div className="space-y-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11px] text-zinc-400 mr-1">CSV Filename Format:</span>
+              {FORMAT_OPTIONS.map((opt) => {
+                const active = targetFormat === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onTargetFormatChange(opt.id)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-red-600 text-white border border-red-400/40'
+                        : 'well-3d text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {!isProcessing ? (
+              <button
+                type="button"
+                disabled={!canStart}
+                onClick={onStartBatch}
+                className="btn-3d-red py-2.5 px-5 rounded-xl text-xs sm:text-sm font-bold text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Start Extraction ({files.length})</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onStopBatch}
+                className="btn-3d-dark py-2.5 px-5 rounded-xl text-xs sm:text-sm font-bold text-red-300 border-red-600/50 inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>Stop</span>
+              </button>
+            )}
           </div>
 
-          {!isProcessing ? (
-            <button
-              type="button"
-              disabled={!canStart}
-              onClick={onStartBatch}
-              className="btn-3d-red py-2.5 px-5 rounded-xl text-xs sm:text-sm font-bold text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Start Extraction ({files.length})</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onStopBatch}
-              className="btn-3d-dark py-2.5 px-5 rounded-xl text-xs sm:text-sm font-bold text-red-300 border-red-600/50 inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Square className="w-3.5 h-3.5 fill-current" />
-              <span>Stop</span>
-            </button>
-          )}
+          <p
+            className={`text-[11px] ${
+              targetFormat === 'original' ? 'text-zinc-500' : 'text-amber-300/90'
+            }`}
+          >
+            {targetFormat === 'original'
+              ? 'Keeps your exact uploaded filenames in the CSV. Upload the same files to Adobe Stock/portals before submitting the CSV.'
+              : `Rewrites CSV filenames to .${targetFormat} — only use this if the assets uploaded to Adobe Stock/portals end in .${targetFormat} (otherwise switch to Original).`}
+          </p>
         </div>
       </div>
     </section>
