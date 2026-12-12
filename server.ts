@@ -212,10 +212,13 @@ app.post('/api/extract', async (req, res) => {
     }
 
     const isVectorTarget = ['eps', 'ai', 'svg', 'pdf'].includes(String(targetFormat || 'original'));
+    const isPsdTarget = String(targetFormat || 'original') === 'psd';
     const userPrompt = `File: "${String(filename || 'image.jpg')}". ${
       isVectorTarget
-        ? 'The contributor is exporting this asset as a vector file (EPS/AI/SVG). Include vector/illustration keywords where accurate.'
-        : ''
+        ? 'The contributor is exporting this asset as a vector file (EPS/AI/SVG/PDF). Include vector/illustration keywords where accurate.'
+        : isPsdTarget
+          ? 'The contributor is exporting this asset as a layered Photoshop PSD file/mockup. Include psd/template/mockup keywords where accurate.'
+          : ''
     } Extract commercial stock title, description, 35+ tags, contentType, and category as JSON.`;
 
     if (providerId === 'gemini') {

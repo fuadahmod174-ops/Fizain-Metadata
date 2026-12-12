@@ -36,6 +36,10 @@ const FORMAT_OPTIONS: Array<{ id: TargetFormat; label: string }> = [
   { id: 'ai', label: '.ai' },
   { id: 'svg', label: '.svg' },
   { id: 'pdf', label: '.pdf' },
+  { id: 'psd', label: '.psd' },
+  { id: 'png', label: '.png' },
+  { id: 'jpg', label: '.jpg' },
+  { id: 'tiff', label: '.tiff' },
 ];
 
 function formatBytes(bytes: number): string {
@@ -138,7 +142,7 @@ export function FolderExportSection({
       <div className="lg:col-span-5 surface-3d rounded-xl p-4 flex flex-col justify-between gap-2.5">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-white tracking-tight">2. Image Folder</h2>
-          <span className="text-[11px] text-zinc-500">Auto-deleted after scan</span>
+          <span className="text-[11px] text-zinc-500">Auto-deleted after CSV</span>
         </div>
 
         <div

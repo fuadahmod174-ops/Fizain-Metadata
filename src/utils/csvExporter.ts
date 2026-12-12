@@ -119,7 +119,7 @@ export function buildPlatformCsvContent(
   items: ExtractedMetadataItem[],
   targetFormat: TargetFormat
 ): string {
-  const isVectorFormat = targetFormat !== 'original';
+  const isVectorFormat = ['eps', 'ai', 'svg', 'pdf'].includes(targetFormat);
   const rows: string[] = [];
 
   switch (platformId) {

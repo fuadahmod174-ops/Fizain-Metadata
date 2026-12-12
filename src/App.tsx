@@ -331,9 +331,6 @@ function WorkspaceApp() {
 
       setElapsedSeconds(outcome.durationSeconds);
       setFailedFiles(outcome.failedFiles);
-      if (!appendToExisting) {
-        setFiles([]);
-      }
 
       const finalResults = appendToExisting ? [...results, ...outcome.results] : outcome.results;
 
@@ -343,6 +340,16 @@ function WorkspaceApp() {
 
       if (!controller.signal.aborted && finalResults.length > 0) {
         await handleDownloadCsvs(finalResults, outcome.durationSeconds);
+      }
+
+      if (!controller.signal.aborted) {
+        if (outcome.failedFiles.length === 0) {
+          // Only delete images after ALL images completed scanning AND CSV generation finished
+          setFiles([]);
+        } else {
+          const remainingSet = new Set(outcome.failedFiles.map((f) => f.file));
+          setFiles((prev) => prev.filter((item) => remainingSet.has(item.file)));
+        }
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);

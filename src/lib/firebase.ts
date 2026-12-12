@@ -146,7 +146,16 @@ export async function syncUserProfile(user: User): Promise<void> {
   }
 }
 
-export type TargetFormat = 'original' | 'eps' | 'ai' | 'svg' | 'pdf';
+export type TargetFormat =
+  | 'original'
+  | 'eps'
+  | 'ai'
+  | 'svg'
+  | 'pdf'
+  | 'psd'
+  | 'png'
+  | 'jpg'
+  | 'tiff';
 
 export interface BatchRecord {
   id: string;

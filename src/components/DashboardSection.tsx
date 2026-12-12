@@ -238,7 +238,7 @@ export function DashboardSection({
                         />
                       </td>
                       <td className="py-1.5 px-3 text-zinc-300 whitespace-nowrap">
-                        {targetFormat !== 'original' && row.contentType === 'Photo'
+                        {['eps', 'ai', 'svg', 'pdf'].includes(targetFormat) && row.contentType === 'Photo'
                           ? 'Vector'
                           : row.contentType}
                       </td>
