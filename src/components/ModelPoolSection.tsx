@@ -184,6 +184,7 @@ export function ModelPoolSection({
             placeholder={selectedModel.apiKeyPlaceholder}
             autoComplete="off"
             aria-label="API Key"
+            title={selectedModel.keyHint || ''}
             className="w-full well-3d rounded-lg pl-8 pr-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-red-500/70"
           />
         </div>
@@ -218,6 +219,12 @@ export function ModelPoolSection({
           </div>
         )}
       </form>
+
+      {selectedModel.keyHint && (
+        <p className="mt-1.5 text-[11px] text-zinc-400">
+          {selectedModel.keyHint}
+        </p>
+      )}
 
       {feedback && (
         <div

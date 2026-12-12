@@ -18,7 +18,7 @@ const PROVIDER_ENDPOINTS: Record<string, string> = {
   groq: 'https://api.groq.com/openai/v1/chat/completions',
   openrouter: 'https://openrouter.ai/api/v1/chat/completions',
   mistral: 'https://api.mistral.ai/v1/chat/completions',
-  github: 'https://models.inference.ai.azure.com/chat/completions',
+  github: 'https://models.github.ai/inference/chat/completions',
   sambanova: 'https://api.sambanova.ai/v1/chat/completions',
   nvidia: 'https://integrate.api.nvidia.com/v1/chat/completions',
   together: 'https://api.together.xyz/v1/chat/completions',
@@ -26,6 +26,52 @@ const PROVIDER_ENDPOINTS: Record<string, string> = {
   fireworks: 'https://api.fireworks.ai/inference/v1/chat/completions',
   openai: 'https://api.openai.com/v1/chat/completions',
 };
+
+const PROVIDER_MODELS_LIST_ENDPOINTS: Record<string, string> = {
+  groq: 'https://api.groq.com/openai/v1/models',
+  mistral: 'https://api.mistral.ai/v1/models',
+  together: 'https://api.together.xyz/v1/models',
+  fireworks: 'https://api.fireworks.ai/inference/v1/models',
+  openai: 'https://api.openai.com/v1/models',
+};
+
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+];
+
+const UA_HEADER = { 'User-Agent': 'FizainMetadata/1.0' };
+
+function resolveUpstreamModelName(providerId: string, modelId?: string, customModelName?: string): string {
+  const id = String(modelId || '');
+  if (providerId === 'openai' && id === 'openai-gpt-4o-mini') return 'gpt-4o-mini';
+  if (providerId === 'github' && id === 'gpt-4o-mini') return 'openai/gpt-4o-mini';
+  if (providerId === 'together' && id === 'Qwen/Qwen3.5-9B-together') return 'Qwen/Qwen3.5-9B';
+  if (providerId === 'nvidia' && id === 'meta/llama-3.2-11b-vision-instruct') return 'google/gemma-3-12b-it';
+  if (providerId === 'sambanova' && id === 'Llama-3.2-11B-Vision-Instruct') return 'gemma-4-31B-it';
+  if (providerId === 'huggingface' && id === 'Qwen/Qwen2.5-VL-7B-Instruct') return 'Qwen/Qwen3.5-9B';
+  if (providerId === 'custom' && customModelName) return String(customModelName).trim();
+  return id;
+}
+
+function extractErrorMessage(rawText: string, fallbackStatus: string): string {
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: { message?: string } | string;
+      message?: string;
+    };
+    if (typeof parsed.error === 'object' && parsed.error?.message) {
+      return parsed.error.message;
+    }
+    if (typeof parsed.error === 'string') return parsed.error;
+    if (parsed.message) return parsed.message;
+  } catch {
+    // ignore non-json
+  }
+  return rawText.slice(0, 200) || fallbackStatus;
+}
 
 const SYSTEM_PROMPT = `You are an expert microstock SEO metadata specialist for Adobe Stock, Shutterstock, iStock, and Freepik.
 Analyze the provided image and return strictly valid JSON with:
@@ -174,52 +220,65 @@ app.post('/api/extract', async (req, res) => {
         },
       });
 
-      const resolvedModel =
+      const preferred =
         modelId === 'gemini-4-hydrogen' || modelId === 'gemini-3.5-flash-lite'
           ? modelId
           : 'gemini-3.5-flash-lite';
+      const candidates = Array.from(new Set([preferred, ...GEMINI_FALLBACK_MODELS]));
 
-      const response = await ai.models.generateContent({
-        model: resolvedModel,
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/jpeg',
-                data: imageBase64,
+      let lastErr: unknown = null;
+      for (const candidateModel of candidates) {
+        try {
+          const response = await ai.models.generateContent({
+            model: candidateModel,
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/jpeg',
+                    data: imageBase64,
+                  },
+                },
+                { text: userPrompt },
+              ],
+            },
+            config: {
+              systemInstruction: SYSTEM_PROMPT,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING, description: 'Commercial stock title (50-150 chars)' },
+                  description: { type: Type.STRING, description: 'Detailed commercial stock description' },
+                  tags: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: '30 to 45 relevant lowercase stock keywords',
+                  },
+                  contentType: {
+                    type: Type.STRING,
+                    description: 'One of Photo, Illustration, Vector, or 3D Render',
+                  },
+                  category: { type: Type.STRING, description: 'Primary stock category' },
+                },
+                required: ['title', 'description', 'tags', 'contentType', 'category'],
               },
             },
-            { text: userPrompt },
-          ],
-        },
-        config: {
-          systemInstruction: SYSTEM_PROMPT,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING, description: 'Commercial stock title (50-150 chars)' },
-              description: { type: Type.STRING, description: 'Detailed commercial stock description' },
-              tags: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: '30 to 45 relevant lowercase stock keywords',
-              },
-              contentType: {
-                type: Type.STRING,
-                description: 'One of Photo, Illustration, Vector, or 3D Render',
-              },
-              category: { type: Type.STRING, description: 'Primary stock category' },
-            },
-            required: ['title', 'description', 'tags', 'contentType', 'category'],
-          },
-        },
-      });
+          });
 
-      const text = response.text ?? '';
-      const parsed = extractJsonFromText(text);
-      const normalized = normalizeMetadata(parsed, isVectorTarget);
-      return res.json({ metadata: normalized, modelUsed: resolvedModel });
+          const text = response.text ?? '';
+          const parsed = extractJsonFromText(text);
+          const normalized = normalizeMetadata(parsed, isVectorTarget);
+          return res.json({ metadata: normalized, modelUsed: candidateModel });
+        } catch (geminiErr: unknown) {
+          lastErr = geminiErr;
+          const msg = geminiErr instanceof Error ? geminiErr.message : String(geminiErr);
+          if (!/\b404\b|not found/i.test(msg)) {
+            throw geminiErr;
+          }
+        }
+      }
+      throw lastErr;
     }
 
     // OpenAI-compatible vision providers
@@ -241,57 +300,79 @@ app.post('/api/extract', async (req, res) => {
       return res.status(400).json({ error: `Unsupported provider: ${providerId}`, retryable: false });
     }
 
-    let resolvedModelName = String(modelId || '');
-    if (providerId === 'openai' && modelId === 'openai-gpt-4o-mini') {
-      resolvedModelName = 'gpt-4o-mini';
-    } else if (providerId === 'custom' && customModelName) {
-      resolvedModelName = String(customModelName).trim();
-    }
+    const resolvedModelName = resolveUpstreamModelName(
+      String(providerId),
+      modelId,
+      customModelName
+    );
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${trimmedKey}`,
+      ...UA_HEADER,
     };
 
     if (providerId === 'openrouter') {
       headers['HTTP-Referer'] = process.env.APP_URL || 'https://fizainmetadata.pages.dev';
       headers['X-Title'] = 'Fizain Metadata';
+    } else if (providerId === 'github') {
+      headers['Accept'] = 'application/vnd.github+json';
     }
 
-    const safeMime = typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
-    const upstreamRes = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: resolvedModelName,
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: userPrompt },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: `data:${safeMime};base64,${imageBase64}`,
-                },
-              },
-            ],
-          },
-        ],
-        max_tokens: 700,
-        temperature: 0.2,
-      }),
-      signal: AbortSignal.timeout(25000),
-    });
+    const modelCandidates =
+      providerId === 'openrouter' && resolvedModelName !== 'openrouter/free'
+        ? [resolvedModelName, 'openrouter/free']
+        : providerId === 'mistral' && resolvedModelName === 'pixtral-12b-2409'
+          ? ['pixtral-12b-2409', 'pixtral-12b-latest', 'mistral-small-latest']
+          : providerId === 'groq' &&
+              resolvedModelName === 'meta-llama/llama-4-maverick-17b-128e-instruct'
+            ? [resolvedModelName, 'meta-llama/llama-4-scout-17b-16e-instruct']
+            : [resolvedModelName];
 
-    if (!upstreamRes.ok) {
-      const errText = await upstreamRes.text().catch(() => '');
-      const status = upstreamRes.status;
+    const safeMime = typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
+    let upstreamRes: Response | null = null;
+    let errText = '';
+    let usedModel = resolvedModelName;
+
+    for (const candidate of modelCandidates) {
+      usedModel = candidate;
+      upstreamRes = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: candidate,
+          messages: [
+            { role: 'system', content: SYSTEM_PROMPT },
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: userPrompt },
+                {
+                  type: 'image_url',
+                  image_url: {
+                    url: `data:${safeMime};base64,${imageBase64}`,
+                  },
+                },
+              ],
+            },
+          ],
+          max_tokens: 700,
+          temperature: 0.2,
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+
+      if (upstreamRes.ok) break;
+      errText = await upstreamRes.text().catch(() => '');
+      if (upstreamRes.status !== 404 && upstreamRes.status !== 400) break;
+    }
+
+    if (!upstreamRes || !upstreamRes.ok) {
+      const status = upstreamRes?.status || 500;
       const isQuotaOrRate = status === 429 || status === 402 || /quota|rate|limit|exhausted|credit/i.test(errText);
       const isAuthErr = status === 401 || status === 403;
       return res.status(status).json({
-        error: `Provider ${providerId} (${status}): ${errText.slice(0, 180) || upstreamRes.statusText}`,
+        error: `Provider ${providerId} (${status}): ${errText.slice(0, 180) || upstreamRes?.statusText || 'Error'}`,
         retryable: status >= 500 || status === 429 || status === 408,
         rateLimited: isQuotaOrRate,
         authError: isAuthErr,
@@ -308,7 +389,7 @@ app.post('/api/extract', async (req, res) => {
 
     const parsed = extractJsonFromText(content);
     const normalized = normalizeMetadata(parsed, isVectorTarget);
-    return res.json({ metadata: normalized, modelUsed: resolvedModelName });
+    return res.json({ metadata: normalized, modelUsed: usedModel });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     const statusMatch = message.match(/\b(400|401|402|403|404|429|500|502|503)\b/);
@@ -338,21 +419,107 @@ app.post('/api/test-key', async (req, res) => {
         apiKey: effectiveKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
-      const resolvedModel =
+      const preferred =
         modelId === 'gemini-4-hydrogen' || modelId === 'gemini-3.5-flash-lite'
           ? modelId
           : 'gemini-3.5-flash-lite';
-      const r = await ai.models.generateContent({
-        model: resolvedModel,
-        contents: 'Reply with OK',
-      });
-      return res.json({ ok: Boolean(r.text), model: resolvedModel });
+      const candidates = Array.from(new Set([preferred, ...GEMINI_FALLBACK_MODELS]));
+      let lastErr = 'Gemini API request failed';
+
+      for (const candidate of candidates) {
+        try {
+          const r = await ai.models.generateContent({
+            model: candidate,
+            contents: 'Reply with OK',
+          });
+          return res.json({ ok: Boolean(r.text), model: candidate });
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          lastErr = msg;
+          if (/\b429\b|RESOURCE_EXHAUSTED/i.test(msg)) {
+            return res.json({ ok: true, model: candidate, rateLimited: true });
+          }
+          if (!/\b404\b|not found/i.test(msg)) {
+            return res.status(401).json({ ok: false, error: msg.slice(0, 200) });
+          }
+        }
+      }
+      return res.status(404).json({ ok: false, error: lastErr.slice(0, 200) });
     }
 
     const trimmedKey = typeof apiKey === 'string' ? apiKey.trim() : '';
     if (!trimmedKey) {
       return res.status(400).json({ ok: false, error: 'Missing API key' });
     }
+
+    if (providerId === 'openrouter') {
+      const keyCheck = await fetch('https://openrouter.ai/api/v1/auth/key', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${trimmedKey}`,
+          ...UA_HEADER,
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!keyCheck.ok) {
+        const raw = await keyCheck.text().catch(() => '');
+        return res.status(keyCheck.status).json({
+          ok: false,
+          error: extractErrorMessage(raw, 'Invalid OpenRouter API key'),
+        });
+      }
+      return res.json({ ok: true, model: modelId || 'openrouter/free' });
+    }
+
+    if (providerId === 'huggingface') {
+      const whoami = await fetch('https://huggingface.co/api/whoami-v2', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${trimmedKey}`,
+          ...UA_HEADER,
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!whoami.ok) {
+        const raw = await whoami.text().catch(() => '');
+        return res.status(whoami.status).json({
+          ok: false,
+          error: extractErrorMessage(raw, 'Invalid Hugging Face token'),
+        });
+      }
+      return res.json({ ok: true, model: resolveUpstreamModelName('huggingface', modelId) });
+    }
+
+    if (providerId === 'github') {
+      const ghModel = resolveUpstreamModelName('github', modelId) || 'openai/gpt-4o-mini';
+      const ghRes = await fetch('https://models.github.ai/inference/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${trimmedKey}`,
+          ...UA_HEADER,
+        },
+        body: JSON.stringify({
+          model: ghModel,
+          messages: [{ role: 'user', content: 'Reply with OK' }],
+          max_tokens: 10,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+
+      if (ghRes.ok || ghRes.status === 429) {
+        return res.json({ ok: true, model: ghModel });
+      }
+      const raw = await ghRes.text().catch(() => '');
+      const errMsg = extractErrorMessage(raw, ghRes.statusText);
+      const hint =
+        ghRes.status === 401 || ghRes.status === 403
+          ? ' (Ensure your GitHub PAT has "Models: Read-only" permission)'
+          : '';
+      return res.status(ghRes.status).json({ ok: false, error: `${errMsg}${hint}` });
+    }
+
     let endpoint = PROVIDER_ENDPOINTS[String(providerId)];
     if (providerId === 'custom' && customBaseUrl) {
       const cleanBase = String(customBaseUrl).trim().replace(/\/+$/, '');
@@ -362,11 +529,32 @@ app.post('/api/test-key', async (req, res) => {
       return res.status(400).json({ ok: false, error: 'Unsupported provider' });
     }
 
-    let resolvedModelName = String(modelId || '');
-    if (providerId === 'openai' && modelId === 'openai-gpt-4o-mini') {
-      resolvedModelName = 'gpt-4o-mini';
-    } else if (providerId === 'custom' && customModelName) {
-      resolvedModelName = String(customModelName).trim();
+    const resolvedModelName = resolveUpstreamModelName(
+      String(providerId),
+      modelId,
+      customModelName
+    );
+
+    const modelsEndpoint = PROVIDER_MODELS_LIST_ENDPOINTS[String(providerId)];
+    if (modelsEndpoint) {
+      const mRes = await fetch(modelsEndpoint, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${trimmedKey}`,
+          ...UA_HEADER,
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (mRes.status === 401 || mRes.status === 403) {
+        const raw = await mRes.text().catch(() => '');
+        return res.status(mRes.status).json({
+          ok: false,
+          error: extractErrorMessage(raw, `Invalid ${providerId} API key`),
+        });
+      }
+      if (mRes.ok) {
+        return res.json({ ok: true, model: resolvedModelName });
+      }
     }
 
     const r = await fetch(endpoint, {
@@ -374,6 +562,7 @@ app.post('/api/test-key', async (req, res) => {
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${trimmedKey}`,
+        ...UA_HEADER,
       },
       body: JSON.stringify({
         model: resolvedModelName,
@@ -383,11 +572,14 @@ app.post('/api/test-key', async (req, res) => {
       signal: AbortSignal.timeout(15000),
     });
 
-    if (!r.ok) {
-      const txt = await r.text().catch(() => '');
-      return res.status(r.status).json({ ok: false, error: txt.slice(0, 180) || r.statusText });
+    if (r.ok || r.status === 429) {
+      return res.json({ ok: true, model: resolvedModelName });
     }
-    return res.json({ ok: true, model: resolvedModelName });
+    const txt = await r.text().catch(() => '');
+    return res.status(r.status).json({
+      ok: false,
+      error: extractErrorMessage(txt, r.statusText),
+    });
   } catch (err: unknown) {
     return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
   }

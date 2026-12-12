@@ -7,7 +7,7 @@ const PROVIDER_ENDPOINTS: Record<string, string> = {
   groq: 'https://api.groq.com/openai/v1/chat/completions',
   openrouter: 'https://openrouter.ai/api/v1/chat/completions',
   mistral: 'https://api.mistral.ai/v1/chat/completions',
-  github: 'https://models.inference.ai.azure.com/chat/completions',
+  github: 'https://models.github.ai/inference/chat/completions',
   sambanova: 'https://api.sambanova.ai/v1/chat/completions',
   nvidia: 'https://integrate.api.nvidia.com/v1/chat/completions',
   together: 'https://api.together.xyz/v1/chat/completions',
@@ -22,6 +22,8 @@ const GEMINI_FALLBACK_MODELS = [
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
 ];
+
+const UA_HEADER = { 'User-Agent': 'FizainMetadata/1.0' };
 
 const SYSTEM_PROMPT = `You are an expert microstock SEO metadata specialist for Adobe Stock, Shutterstock, iStock, and Freepik.
 Analyze the provided image and return strictly valid JSON with:
@@ -181,7 +183,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
 
         const upstream = await fetch(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...UA_HEADER },
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
             contents: [
@@ -237,7 +239,8 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
         }
       }
 
-      const rateLimited = lastStatus === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(lastError);
+      const rateLimited =
+        lastStatus === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(lastError);
       const authError =
         lastStatus === 401 ||
         lastStatus === 403 ||
@@ -287,6 +290,16 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
     let resolvedModelName = String(modelId || '');
     if (providerId === 'openai' && modelId === 'openai-gpt-4o-mini') {
       resolvedModelName = 'gpt-4o-mini';
+    } else if (providerId === 'github' && modelId === 'gpt-4o-mini') {
+      resolvedModelName = 'openai/gpt-4o-mini';
+    } else if (providerId === 'together' && modelId === 'Qwen/Qwen3.5-9B-together') {
+      resolvedModelName = 'Qwen/Qwen3.5-9B';
+    } else if (providerId === 'nvidia' && modelId === 'meta/llama-3.2-11b-vision-instruct') {
+      resolvedModelName = 'google/gemma-3-12b-it';
+    } else if (providerId === 'sambanova' && modelId === 'Llama-3.2-11B-Vision-Instruct') {
+      resolvedModelName = 'gemma-4-31B-it';
+    } else if (providerId === 'huggingface' && modelId === 'Qwen/Qwen2.5-VL-7B-Instruct') {
+      resolvedModelName = 'Qwen/Qwen3.5-9B';
     } else if (providerId === 'custom' && customModelName) {
       resolvedModelName = String(customModelName).trim();
     }
@@ -294,48 +307,71 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${trimmedKey}`,
+      ...UA_HEADER,
     };
 
     if (providerId === 'openrouter') {
       headers['HTTP-Referer'] = 'https://fizainmetadata.pages.dev';
       headers['X-Title'] = 'Fizain Metadata';
+    } else if (providerId === 'github') {
+      headers['Accept'] = 'application/vnd.github+json';
     }
 
-    const upstreamRes = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: resolvedModelName,
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: userPrompt },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: `data:${safeMime};base64,${imageBase64}`,
-                },
-              },
-            ],
-          },
-        ],
-        max_tokens: 700,
-        temperature: 0.2,
-      }),
-    });
+    const modelCandidates =
+      providerId === 'openrouter' && resolvedModelName !== 'openrouter/free'
+        ? [resolvedModelName, 'openrouter/free']
+        : providerId === 'mistral' && resolvedModelName === 'pixtral-12b-2409'
+          ? ['pixtral-12b-2409', 'pixtral-12b-latest', 'mistral-small-latest']
+          : providerId === 'groq' &&
+              resolvedModelName === 'meta-llama/llama-4-maverick-17b-128e-instruct'
+            ? [resolvedModelName, 'meta-llama/llama-4-scout-17b-16e-instruct']
+            : [resolvedModelName];
 
-    if (!upstreamRes.ok) {
-      const errText = await upstreamRes.text().catch(() => '');
-      const status = upstreamRes.status;
+    let upstreamRes: Response | null = null;
+    let errText = '';
+    let usedModel = resolvedModelName;
+
+    for (const candidate of modelCandidates) {
+      usedModel = candidate;
+      upstreamRes = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: candidate,
+          messages: [
+            { role: 'system', content: SYSTEM_PROMPT },
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: userPrompt },
+                {
+                  type: 'image_url',
+                  image_url: {
+                    url: `data:${safeMime};base64,${imageBase64}`,
+                  },
+                },
+              ],
+            },
+          ],
+          max_tokens: 700,
+          temperature: 0.2,
+        }),
+      });
+
+      if (upstreamRes.ok) break;
+      errText = await upstreamRes.text().catch(() => '');
+      if (upstreamRes.status !== 404 && upstreamRes.status !== 400) break;
+    }
+
+    if (!upstreamRes || !upstreamRes.ok) {
+      const status = upstreamRes?.status || 500;
       const isQuotaOrRate =
         status === 429 || status === 402 || /quota|rate|limit|exhausted|credit/i.test(errText);
       const isAuthErr = status === 401 || status === 403;
       return Response.json(
         {
           error: `Provider ${providerId} (${status}): ${
-            errText.slice(0, 180) || upstreamRes.statusText
+            errText.slice(0, 180) || upstreamRes?.statusText || 'Error'
           }`,
           retryable: status >= 500 || status === 429 || status === 408,
           rateLimited: isQuotaOrRate,
@@ -358,7 +394,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
 
     const parsed = extractJsonFromText(content);
     const normalized = normalizeMetadata(parsed, isVectorTarget);
-    return Response.json({ metadata: normalized, modelUsed: resolvedModelName });
+    return Response.json({ metadata: normalized, modelUsed: usedModel });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     const statusMatch = message.match(/\b(400|401|402|403|404|429|500|502|503)\b/);
