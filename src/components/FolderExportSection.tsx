@@ -68,16 +68,22 @@ export function FolderExportSection({
   const folderInputRef = useRef<HTMLInputElement>(null);
   const filesInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [previewLimit, setPreviewLimit] = useState(120);
 
   // Create lightweight preview URLs for detected files and revoke them automatically when files clear or unmount
   const previews = useMemo(() => {
-    return files.slice(0, 120).map((item) => ({
-      relativePath: item.relativePath,
-      name: item.file.name,
-      size: formatBytes(item.file.size),
-      url: URL.createObjectURL(item.file),
-    }));
-  }, [files]);
+    return files.slice(0, previewLimit).map((item) => {
+      const slashIdx = item.relativePath.lastIndexOf('/');
+      const folderPart = slashIdx > 0 ? item.relativePath.slice(0, slashIdx) : '';
+      return {
+        relativePath: item.relativePath,
+        folderPart,
+        name: item.file.name,
+        size: formatBytes(item.file.size),
+        url: URL.createObjectURL(item.file),
+      };
+    });
+  }, [files, previewLimit]);
 
   useEffect(() => {
     return () => {
@@ -217,7 +223,7 @@ export function FolderExportSection({
               </div>
 
               {/* Scrollable preview of JPG & image files inside selected folder */}
-              <div className="bg-black/45 border border-white/6 rounded-lg max-h-32 overflow-y-auto divide-y divide-white/5">
+              <div className="bg-black/45 border border-white/6 rounded-lg max-h-36 overflow-y-auto divide-y divide-white/5">
                 {previews.map((item) => (
                   <div
                     key={item.relativePath}
@@ -230,9 +236,16 @@ export function FolderExportSection({
                         loading="lazy"
                         className="w-7 h-7 rounded object-cover border border-white/10 shrink-0 bg-zinc-900"
                       />
-                      <span className="font-mono text-zinc-200 truncate" title={item.relativePath}>
-                        {item.relativePath}
-                      </span>
+                      <div className="min-w-0">
+                        <p className="font-mono text-zinc-100 truncate" title={item.name}>
+                          {item.name}
+                        </p>
+                        {item.folderPart && (
+                          <p className="font-mono text-[10px] text-zinc-500 truncate" title={item.relativePath}>
+                            {item.folderPart}
+                          </p>
+                        )}
+                      </div>
                     </div>
                     <span className="text-zinc-500 font-mono tabular-nums shrink-0">
                       {item.size}
@@ -240,8 +253,15 @@ export function FolderExportSection({
                   </div>
                 ))}
                 {files.length > previews.length && (
-                  <div className="px-2 py-1.5 text-[11px] text-zinc-500 text-center font-mono">
-                    +{files.length - previews.length} more images queued
+                  <div className="px-2 py-1.5 text-[11px] text-zinc-400 flex items-center justify-between font-mono">
+                    <span>+{files.length - previews.length} more images queued</span>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewLimit((n) => n + 200)}
+                      className="text-red-400 hover:text-red-300 cursor-pointer"
+                    >
+                      Show more
+                    </button>
                   </div>
                 )}
               </div>

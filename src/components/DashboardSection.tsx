@@ -226,7 +226,10 @@ export function DashboardSection({
                   const csvFilename = convertFilenameExtension(row.originalFilename, targetFormat);
                   return (
                     <tr key={row.id} className="hover:bg-white/[0.02]">
-                      <td className="py-1.5 px-3 font-mono text-zinc-200 max-w-[160px] truncate">
+                      <td
+                        title={csvFilename}
+                        className="py-1.5 px-3 font-mono text-zinc-200 max-w-[260px] truncate"
+                      >
                         {csvFilename}
                       </td>
                       <td className="py-1 px-3 min-w-[240px]">
@@ -242,7 +245,10 @@ export function DashboardSection({
                           ? 'Vector'
                           : row.contentType}
                       </td>
-                      <td className="py-1.5 px-3 text-right font-mono tabular-nums text-zinc-300">
+                      <td
+                        title={row.tags.join(', ')}
+                        className="py-1.5 px-3 text-right font-mono tabular-nums text-zinc-300 cursor-help"
+                      >
                         {row.tags.length}
                       </td>
                       <td className="py-1.5 px-3 font-mono text-zinc-400 max-w-[120px] truncate">

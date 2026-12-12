@@ -102,16 +102,16 @@ export function convertFilenameExtension(filename: string, targetFormat: TargetF
   return `${base}.${targetFormat}`;
 }
 
-function escapeCsvCell(value: string | number): string {
+function escapeCsvCell(value: string | number, delimiter = ','): string {
   const str = String(value ?? '');
-  if (/[",\r\n]/.test(str)) {
+  if (str.includes(delimiter) || /[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
 }
 
-function toCsvRow(cells: Array<string | number>): string {
-  return cells.map(escapeCsvCell).join(',');
+function toCsvRow(cells: Array<string | number>, delimiter = ','): string {
+  return cells.map((cell) => escapeCsvCell(cell, delimiter)).join(delimiter);
 }
 
 export function buildPlatformCsvContent(
@@ -149,7 +149,7 @@ export function buildPlatformCsvContent(
           'Keywords',
           'Categories',
           'Editorial',
-          'Mature content',
+          'Mature Content',
           'Illustration',
         ])
       );
@@ -192,17 +192,20 @@ export function buildPlatformCsvContent(
     }
 
     case 'freepik': {
-      rows.push(toCsvRow(['File name', 'Title', 'Keywords', 'Prompt', 'Model']));
+      rows.push(toCsvRow(['File name', 'Title', 'Keywords', 'Prompt', 'Model'], ';'));
       for (const item of items) {
         const fname = convertFilenameExtension(item.originalFilename, targetFormat);
         rows.push(
-          toCsvRow([
-            fname,
-            item.title.slice(0, 200),
-            item.tags.slice(0, 50).join(','),
-            '',
-            '',
-          ])
+          toCsvRow(
+            [
+              fname,
+              item.title.slice(0, 200),
+              item.tags.slice(0, 50).join(', '),
+              '',
+              '',
+            ],
+            ';'
+          )
         );
       }
       break;
@@ -275,7 +278,7 @@ export function buildPlatformCsvContent(
     }
   }
 
-  return '\uFEFF' + rows.join('\r\n');
+  return rows.join('\r\n');
 }
 
 function triggerBlobDownload(filename: string, blob: Blob): void {

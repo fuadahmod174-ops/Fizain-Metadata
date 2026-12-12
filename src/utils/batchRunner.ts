@@ -122,7 +122,7 @@ export async function runHighSpeedBatch(params: {
   let completed = 0;
   let totalRetries = 0;
   let fatalAuthStop = false;
-  const results: ExtractedMetadataItem[] = [];
+  const indexedResults: Array<{ idx: number; item: ExtractedMetadataItem }> = [];
   const failedFiles: FailedBatchFile[] = [];
 
   let pendingItems: ExtractedMetadataItem[] = [];
@@ -198,7 +198,7 @@ export async function runHighSpeedBatch(params: {
     return { key: soonest, waitMs };
   };
 
-  const processSingleFile = async (file: File): Promise<void> => {
+  const processSingleFile = async (file: File, fileIdx: number): Promise<void> => {
     let compressed: { base64: string; mimeType: string } | null = null;
     try {
       compressed = await compressImageForAI(file);
@@ -433,7 +433,7 @@ export async function runHighSpeedBatch(params: {
             attempts: totalTries,
           };
 
-          results.push(item);
+          indexedResults.push({ idx: fileIdx, item });
           pendingItems.push(item);
           completed++;
           callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
@@ -517,7 +517,7 @@ export async function runHighSpeedBatch(params: {
       while (!signal.aborted && !fatalAuthStop) {
         const idx = nextFileIdx++;
         if (idx >= files.length) break;
-        await processSingleFile(files[idx]);
+        await processSingleFile(files[idx], idx);
       }
     });
 
@@ -526,6 +526,10 @@ export async function runHighSpeedBatch(params: {
     window.clearInterval(flushTimer);
     flushPendingItems();
   }
+
+  const results = indexedResults
+    .sort((a, b) => a.idx - b.idx)
+    .map((entry) => entry.item);
 
   const durationSeconds = (performance.now() - startTime) / 1000;
   if (!signal.aborted) {

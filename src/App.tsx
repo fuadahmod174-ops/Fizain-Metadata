@@ -333,6 +333,7 @@ function WorkspaceApp() {
       setFailedFiles(outcome.failedFiles);
 
       const finalResults = appendToExisting ? [...results, ...outcome.results] : outcome.results;
+      setResults(finalResults);
 
       if (outcome.fatalError) {
         showToast(outcome.fatalError);
