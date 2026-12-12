@@ -25,6 +25,21 @@ const GEMINI_FALLBACK_MODELS = [
 
 const UA_HEADER = { 'User-Agent': 'FizainMetadata/1.0' };
 
+function parseRetryAfterMs(headers: Headers): number | undefined {
+  const raw = headers.get('retry-after');
+  if (!raw) return undefined;
+  const sec = Number(raw);
+  if (Number.isFinite(sec) && sec > 0) {
+    return Math.min(65000, Math.max(2000, Math.round(sec * 1000)));
+  }
+  const dateMs = Date.parse(raw);
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - Date.now();
+    if (delta > 0) return Math.min(65000, Math.max(2000, delta));
+  }
+  return undefined;
+}
+
 const SYSTEM_PROMPT = `You are an expert microstock SEO metadata specialist for Adobe Stock, Shutterstock, iStock, and Freepik.
 Analyze the provided image and return strictly valid JSON with:
 - "title": Clear, descriptive commercial stock title (50 to 150 characters, no special quotes or brand names).
@@ -175,6 +190,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
 
       let lastStatus = 500;
       let lastError = 'Gemini API request failed';
+      let lastRetryAfterMs: number | undefined;
 
       for (const candidateModel of candidates) {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -214,6 +230,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
               },
             },
           }),
+          signal: AbortSignal.timeout(30000),
         });
 
         if (upstream.ok) {
@@ -229,6 +246,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
         }
 
         lastStatus = upstream.status;
+        lastRetryAfterMs = parseRetryAfterMs(upstream.headers);
         const errBody = (await upstream.json().catch(() => ({}))) as {
           error?: { message?: string };
         };
@@ -252,6 +270,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
           retryable: !authError,
           rateLimited,
           authError,
+          retryAfterMs: lastRetryAfterMs,
         },
         { status: lastStatus }
       );
@@ -356,6 +375,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
           max_tokens: 700,
           temperature: 0.2,
         }),
+        signal: AbortSignal.timeout(30000),
       });
 
       if (upstreamRes.ok) break;
@@ -365,6 +385,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
 
     if (!upstreamRes || !upstreamRes.ok) {
       const status = upstreamRes?.status || 500;
+      const retryAfterMs = upstreamRes ? parseRetryAfterMs(upstreamRes.headers) : undefined;
       const isQuotaOrRate =
         status === 429 || status === 402 || /quota|rate|limit|exhausted|credit/i.test(errText);
       const isAuthErr = status === 401 || status === 403;
@@ -376,6 +397,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
           retryable: status >= 500 || status === 429 || status === 408,
           rateLimited: isQuotaOrRate,
           authError: isAuthErr,
+          retryAfterMs,
         },
         { status }
       );

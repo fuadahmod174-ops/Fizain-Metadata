@@ -44,6 +44,21 @@ const GEMINI_FALLBACK_MODELS = [
 
 const UA_HEADER = { 'User-Agent': 'FizainMetadata/1.0' };
 
+function parseRetryAfterMs(headers: Headers): number | undefined {
+  const raw = headers.get('retry-after');
+  if (!raw) return undefined;
+  const sec = Number(raw);
+  if (Number.isFinite(sec) && sec > 0) {
+    return Math.min(65000, Math.max(2000, Math.round(sec * 1000)));
+  }
+  const dateMs = Date.parse(raw);
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - Date.now();
+    if (delta > 0) return Math.min(65000, Math.max(2000, delta));
+  }
+  return undefined;
+}
+
 function resolveUpstreamModelName(providerId: string, modelId?: string, customModelName?: string): string {
   const id = String(modelId || '');
   if (providerId === 'openai' && id === 'openai-gpt-4o-mini') return 'gpt-4o-mini';
@@ -369,6 +384,7 @@ app.post('/api/extract', async (req, res) => {
 
     if (!upstreamRes || !upstreamRes.ok) {
       const status = upstreamRes?.status || 500;
+      const retryAfterMs = upstreamRes ? parseRetryAfterMs(upstreamRes.headers) : undefined;
       const isQuotaOrRate = status === 429 || status === 402 || /quota|rate|limit|exhausted|credit/i.test(errText);
       const isAuthErr = status === 401 || status === 403;
       return res.status(status).json({
@@ -376,6 +392,7 @@ app.post('/api/extract', async (req, res) => {
         retryable: status >= 500 || status === 429 || status === 408,
         rateLimited: isQuotaOrRate,
         authError: isAuthErr,
+        retryAfterMs,
       });
     }
 

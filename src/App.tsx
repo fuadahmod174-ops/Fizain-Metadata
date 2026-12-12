@@ -19,7 +19,7 @@ import {
   type StockPlatformId,
 } from './utils/csvExporter';
 import type { DetectedImageFile } from './utils/imageProcessor';
-import { runHighSpeedBatch, type LogEntry } from './utils/batchRunner';
+import { runHighSpeedBatch, type FailedBatchFile, type LogEntry } from './utils/batchRunner';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginGate } from './components/LoginGate';
 import { ModelPoolSection } from './components/ModelPoolSection';
@@ -49,12 +49,14 @@ function WorkspaceApp() {
   const [targetFormat, setTargetFormat] = useState<TargetFormat>('original');
 
   const [isProcessing, setIsProcessing] = useState(false);
+  const [batchTotalFiles, setBatchTotalFiles] = useState(0);
   const [processedCount, setProcessedCount] = useState(0);
   const [retriesCount, setRetriesCount] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [autoCleanSeconds, setAutoCleanSeconds] = useState<number | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [results, setResults] = useState<ExtractedMetadataItem[]>([]);
+  const [failedFiles, setFailedFiles] = useState<FailedBatchFile[]>([]);
   const [recentBatches, setRecentBatches] = useState<BatchRecord[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -143,6 +145,8 @@ function WorkspaceApp() {
       setFiles([]);
       setFolderName('');
       setResults([]);
+      setFailedFiles([]);
+      setBatchTotalFiles(0);
       setLogs([]);
       setProcessedCount(0);
       setRetriesCount(0);
@@ -201,10 +205,12 @@ function WorkspaceApp() {
     cancelAutoClean();
     setFiles(picked);
     setFolderName(name);
+    setBatchTotalFiles(picked.length);
     setProcessedCount(0);
     setRetriesCount(0);
     setElapsedSeconds(0);
     setResults([]);
+    setFailedFiles([]);
   };
 
   const handleTogglePlatform = (id: StockPlatformId) => {
@@ -271,42 +277,49 @@ function WorkspaceApp() {
     startAutoCleanCountdown();
   };
 
-  const handleStartBatch = async () => {
-    if (!canStart || isProcessing) return;
+  const runBatchFiles = async (targetFiles: File[], appendToExisting: boolean) => {
+    if (targetFiles.length === 0 || selectedPlatforms.length === 0 || activeModelsCount === 0 || isProcessing) {
+      return;
+    }
 
     cancelAutoClean();
     const controller = new AbortController();
     abortRef.current = controller;
     setIsProcessing(true);
-    setProcessedCount(0);
-    setRetriesCount(0);
-    setElapsedSeconds(0);
-    setResults([]);
-    setLogs([]);
+    const baseProcessed = appendToExisting ? results.length : 0;
+    const baseRetries = appendToExisting ? retriesCount : 0;
+    if (!appendToExisting) {
+      setBatchTotalFiles(targetFiles.length);
+      setProcessedCount(0);
+      setRetriesCount(0);
+      setElapsedSeconds(0);
+      setResults([]);
+      setLogs([]);
+    }
+    setFailedFiles([]);
 
     const startMs = performance.now();
     timerRef.current = window.setInterval(() => {
       setElapsedSeconds((performance.now() - startMs) / 1000);
-    }, 200);
+    }, 250);
 
     try {
-      const rawFiles = files.map((f) => f.file);
-      const { results: batchResults, durationSeconds } = await runHighSpeedBatch({
-        files: rawFiles,
+      const outcome = await runHighSpeedBatch({
+        files: targetFiles,
         keys: connectedKeys,
         useServerGeminiFallback: hasServerGeminiKey && useServerFallback,
         targetFormat,
         signal: controller.signal,
         callbacks: {
           onLog: (entry) => {
-            setLogs((prev) => [...prev.slice(-199), entry]);
+            setLogs((prev) => [...prev.slice(-149), entry]);
           },
-          onItemSuccess: (item) => {
-            setResults((prev) => [...prev, item]);
+          onItemsBatch: (batch) => {
+            setResults((prev) => [...prev, ...batch]);
           },
           onProgress: (done, _total, retries) => {
-            setProcessedCount(done);
-            setRetriesCount(retries);
+            setProcessedCount(baseProcessed + done);
+            setRetriesCount(baseRetries + retries);
           },
           onKeyStatusChange: (keyId, patch) => {
             setConnectedKeys((prev) =>
@@ -316,12 +329,20 @@ function WorkspaceApp() {
         },
       });
 
-      setElapsedSeconds(durationSeconds);
-      // Clear file references from memory immediately after extraction finishes
-      setFiles([]);
+      setElapsedSeconds(outcome.durationSeconds);
+      setFailedFiles(outcome.failedFiles);
+      if (!appendToExisting) {
+        setFiles([]);
+      }
 
-      if (!controller.signal.aborted && batchResults.length > 0) {
-        await handleDownloadCsvs(batchResults, durationSeconds);
+      const finalResults = appendToExisting ? [...results, ...outcome.results] : outcome.results;
+
+      if (outcome.fatalError) {
+        showToast(outcome.fatalError);
+      }
+
+      if (!controller.signal.aborted && finalResults.length > 0) {
+        await handleDownloadCsvs(finalResults, outcome.durationSeconds);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -343,6 +364,22 @@ function WorkspaceApp() {
       setIsProcessing(false);
       abortRef.current = null;
     }
+  };
+
+  const handleStartBatch = async () => {
+    if (!canStart || isProcessing) return;
+    await runBatchFiles(
+      files.map((f) => f.file),
+      false
+    );
+  };
+
+  const handleRetryFailedFiles = async () => {
+    if (failedFiles.length === 0 || isProcessing) return;
+    await runBatchFiles(
+      failedFiles.map((f) => f.file),
+      true
+    );
   };
 
   const handleStopBatch = () => {
@@ -459,9 +496,10 @@ function WorkspaceApp() {
         />
 
         <DashboardSection
-          totalFiles={files.length || results.length}
+          totalFiles={files.length || batchTotalFiles || results.length + failedFiles.length}
           processedCount={processedCount}
           retriesCount={retriesCount}
+          failedCount={failedFiles.length}
           activeModelsCount={activeModelsCount}
           elapsedSeconds={elapsedSeconds}
           isProcessing={isProcessing}
@@ -475,6 +513,7 @@ function WorkspaceApp() {
             setResults((prev) => prev.map((r) => (r.id === id ? { ...r, title: newTitle } : r)))
           }
           onDownloadCsvs={() => handleDownloadCsvs()}
+          onRetryFailed={handleRetryFailedFiles}
           onClearSessionNow={() =>
             clearExportSessionData('Exported items cleared from browser memory.')
           }

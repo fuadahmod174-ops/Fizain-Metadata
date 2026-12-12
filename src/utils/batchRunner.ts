@@ -10,16 +10,30 @@ export interface LogEntry {
   message: string;
 }
 
+export interface FailedBatchFile {
+  file: File;
+  reason: string;
+}
+
 export interface BatchCallbacks {
   onLog: (entry: LogEntry) => void;
-  onItemSuccess: (item: ExtractedMetadataItem) => void;
-  onProgress: (completed: number, total: number, retries: number) => void;
+  onItemsBatch: (items: ExtractedMetadataItem[]) => void;
+  onProgress: (completed: number, total: number, retries: number, failedCount: number) => void;
   onKeyStatusChange: (keyId: string, patch: Partial<ConnectedKey>) => void;
+}
+
+interface InternalKeyState extends ConnectedKey {
+  consecutive429s: number;
 }
 
 function nowTime(): string {
   const d = new Date();
-  return d.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return d.toLocaleTimeString('en-US', {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
 }
 
 function makeLog(level: LogEntry['level'], message: string): LogEntry {
@@ -31,6 +45,21 @@ function makeLog(level: LogEntry['level'], message: string): LogEntry {
   };
 }
 
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function runHighSpeedBatch(params: {
   files: File[];
   keys: ConnectedKey[];
@@ -38,14 +67,19 @@ export async function runHighSpeedBatch(params: {
   targetFormat: TargetFormat;
   signal: AbortSignal;
   callbacks: BatchCallbacks;
-}): Promise<{ results: ExtractedMetadataItem[]; retries: number; durationSeconds: number }> {
+}): Promise<{
+  results: ExtractedMetadataItem[];
+  failedFiles: FailedBatchFile[];
+  retries: number;
+  durationSeconds: number;
+  fatalError?: string;
+}> {
   const { files, keys, useServerGeminiFallback, targetFormat, signal, callbacks } = params;
   const startTime = performance.now();
 
-  // Build mutable pool of active keys
-  const pool: ConnectedKey[] = keys
+  const pool: InternalKeyState[] = keys
     .filter((k) => k.enabled && k.apiKey.trim().length > 0)
-    .map((k) => ({ ...k, status: 'ready', cooldownUntil: 0 }));
+    .map((k) => ({ ...k, status: 'ready', cooldownUntil: 0, consecutive429s: 0 }));
 
   if (pool.length === 0 && useServerGeminiFallback) {
     pool.push({
@@ -57,6 +91,7 @@ export async function runHighSpeedBatch(params: {
       enabled: true,
       status: 'ready',
       requestsSucceeded: 0,
+      consecutive429s: 0,
     });
   }
 
@@ -64,12 +99,13 @@ export async function runHighSpeedBatch(params: {
     throw new Error('No active AI API keys configured. Add a Gemini or free model API key first.');
   }
 
-  // Optimal high-throughput concurrency to process 100+ images under 60 seconds
-  const concurrency = Math.min(14, Math.max(8, pool.length * 6));
+  // Adaptive concurrency: balanced per active key so free tiers aren't flooded on image #1,
+  // while scaling up cleanly when multiple keys/providers are connected.
+  const concurrency = Math.min(10, Math.max(3, pool.length * 3));
   callbacks.onLog(
     makeLog(
       'info',
-      `Batch started: ${files.length} images · ${pool.length} active API route(s) · ${concurrency} parallel workers`
+      `Batch started: ${files.length} images · ${pool.length} active route(s) · ${concurrency} workers`
     )
   );
 
@@ -77,63 +113,96 @@ export async function runHighSpeedBatch(params: {
   let rrKeyIdx = 0;
   let completed = 0;
   let totalRetries = 0;
+  let fatalAuthStop = false;
   const results: ExtractedMetadataItem[] = [];
+  const failedFiles: FailedBatchFile[] = [];
 
-  const pickAvailableKey = (): ConnectedKey | null => {
+  // Buffered UI flush so 1,000–5,000+ images never lag React rendering
+  let pendingItems: ExtractedMetadataItem[] = [];
+  const flushPendingItems = () => {
+    if (pendingItems.length > 0) {
+      const batch = pendingItems;
+      pendingItems = [];
+      callbacks.onItemsBatch(batch);
+    }
+  };
+  const flushTimer = window.setInterval(flushPendingItems, 250);
+
+  const pickAvailableKey = (): { key: InternalKeyState | null; waitMs: number } => {
     const now = Date.now();
-    // First pass: find ready key (or cooldown expired)
     for (let offset = 0; offset < pool.length; offset++) {
       const idx = (rrKeyIdx + offset) % pool.length;
       const candidate = pool[idx];
       if (candidate.status === 'exhausted') continue;
       if (candidate.cooldownUntil && candidate.cooldownUntil > now) continue;
-      if (candidate.status === 'cooldown' && (!candidate.cooldownUntil || candidate.cooldownUntil <= now)) {
+      if (
+        candidate.status === 'cooldown' &&
+        (!candidate.cooldownUntil || candidate.cooldownUntil <= now)
+      ) {
         candidate.status = 'ready';
         callbacks.onKeyStatusChange(candidate.id, { status: 'ready', cooldownUntil: 0 });
       }
       rrKeyIdx = (idx + 1) % pool.length;
-      return candidate;
+      return { key: candidate, waitMs: 0 };
     }
 
-    // Second pass: if all non-exhausted keys are in short cooldown, pick soonest cooldown
     const cooling = pool
       .filter((k) => k.status !== 'exhausted')
       .sort((a, b) => (a.cooldownUntil || 0) - (b.cooldownUntil || 0));
-    return cooling[0] || null;
+
+    if (cooling.length === 0) {
+      return { key: null, waitMs: 0 };
+    }
+
+    const soonest = cooling[0];
+    const waitMs = Math.max(400, Math.min(65000, (soonest.cooldownUntil || now) - now));
+    return { key: soonest, waitMs };
   };
 
   const processSingleFile = async (file: File): Promise<void> => {
-    // Compress in-memory right when worker picks up the file, then discard raw blob refs immediately
-    let compressed: { base64: string; mimeType: string } | null = await compressImageForAI(file);
-    let attempts = 0;
-    const maxAttempts = 12;
+    let compressed: { base64: string; mimeType: string } | null = null;
+    try {
+      compressed = await compressImageForAI(file);
+    } catch (err: unknown) {
+      const reason = err instanceof Error ? err.message : 'Failed to decode image';
+      failedFiles.push({ file, reason });
+      completed++;
+      callbacks.onLog(makeLog('error', `Skipped ${file.name}: ${reason}`));
+      callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+      return;
+    }
+
+    let errorAttempts = 0;
+    let rateLimitWaits = 0;
+    const maxErrorAttempts = 7;
+    const maxRateLimitWaits = 40;
+    let lastError = 'Extraction failed';
 
     try {
-      while (!signal.aborted && attempts < maxAttempts) {
-        attempts++;
-        let activeKey = pickAvailableKey();
+      while (
+        !signal.aborted &&
+        !fatalAuthStop &&
+        errorAttempts < maxErrorAttempts &&
+        rateLimitWaits < maxRateLimitWaits
+      ) {
+        const picked = pickAvailableKey();
+        const activeKey = picked.key;
 
         if (!activeKey) {
-          // Every key was marked exhausted; reset non-auth errors or wait briefly so we keep retrying
-          const recoverable = pool.filter((k) => !k.lastError?.includes('401') && !k.lastError?.includes('403'));
-          if (recoverable.length > 0) {
-            recoverable.forEach((k) => {
-              k.status = 'ready';
-              k.cooldownUntil = 0;
-            });
-            activeKey = recoverable[0];
-          } else {
-            throw new Error('All connected API keys failed authentication. Please check your API keys.');
-          }
+          fatalAuthStop = true;
+          lastError = 'All connected API keys failed authentication (401/403).';
+          break;
         }
 
-        const now = Date.now();
-        if (activeKey.cooldownUntil && activeKey.cooldownUntil > now) {
-          const waitMs = Math.min(2500, activeKey.cooldownUntil - now);
-          await new Promise((r) => setTimeout(r, waitMs));
+        if (picked.waitMs > 0) {
+          await sleep(picked.waitMs + Math.random() * 250, signal);
+          if (signal.aborted || fatalAuthStop) break;
         }
 
-        if (signal.aborted) break;
+        const reqController = new AbortController();
+        const onParentAbort = () => reqController.abort();
+        signal.addEventListener('abort', onParentAbort, { once: true });
+        const reqTimeout = window.setTimeout(() => reqController.abort(), 45000);
 
         try {
           const response = await fetch('/api/extract', {
@@ -150,70 +219,113 @@ export async function runHighSpeedBatch(params: {
               filename: file.name,
               targetFormat,
             }),
-            signal,
+            signal: reqController.signal,
           });
 
-          const payload = (await response.json().catch(() => ({}))) as {
-            metadata?: Omit<ExtractedMetadataItem, 'id' | 'originalFilename' | 'modelUsed' | 'attempts'>;
+          const rawText = await response.text().catch(() => '');
+          let payload: {
+            metadata?: Omit<
+              ExtractedMetadataItem,
+              'id' | 'originalFilename' | 'modelUsed' | 'attempts'
+            >;
             modelUsed?: string;
             error?: string;
             rateLimited?: boolean;
             authError?: boolean;
-          };
+            retryAfterMs?: number;
+          } = {};
+
+          try {
+            payload = JSON.parse(rawText);
+          } catch {
+            // Handle non-JSON gateway errors (e.g. Cloudflare 502/504/524 HTML) gracefully
+          }
 
           if (!response.ok || !payload.metadata) {
             totalRetries++;
-            const errMsg = payload.error || `HTTP ${response.status}`;
+            const errMsg = payload.error || rawText.slice(0, 120) || `HTTP ${response.status}`;
+            lastError = errMsg;
 
-            if (payload.authError) {
+            if (payload.authError || response.status === 401) {
               activeKey.status = 'exhausted';
               activeKey.lastError = errMsg;
-              callbacks.onKeyStatusChange(activeKey.id, { status: 'exhausted', lastError: errMsg });
+              callbacks.onKeyStatusChange(activeKey.id, {
+                status: 'exhausted',
+                lastError: errMsg,
+              });
               callbacks.onLog(
-                makeLog('warn', `Key "${activeKey.label}" auth failed — switching to next available model`)
+                makeLog(
+                  'warn',
+                  `Key "${activeKey.label}" failed auth (${response.status}) — switching route`
+                )
               );
-            } else if (payload.rateLimited || response.status === 429) {
-              const hasBackup = pool.some((k) => k.id !== activeKey!.id && k.status !== 'exhausted');
-              if (hasBackup) {
-                activeKey.status = 'cooldown';
-                activeKey.cooldownUntil = Date.now() + 8000;
-                callbacks.onKeyStatusChange(activeKey.id, {
-                  status: 'cooldown',
-                  cooldownUntil: activeKey.cooldownUntil,
-                  lastError: 'Rate limit reached, rotating...',
-                });
+              errorAttempts++;
+            } else if (payload.rateLimited || response.status === 429 || response.status === 402) {
+              rateLimitWaits++;
+              activeKey.consecutive429s = Math.min(4, activeKey.consecutive429s + 1);
+              const computedCooldown =
+                payload.retryAfterMs ||
+                Math.min(60000, 10000 * Math.pow(1.8, activeKey.consecutive429s - 1));
+
+              activeKey.status = 'cooldown';
+              activeKey.cooldownUntil = Date.now() + computedCooldown;
+              callbacks.onKeyStatusChange(activeKey.id, {
+                status: 'cooldown',
+                cooldownUntil: activeKey.cooldownUntil,
+                lastError: `Rate limit (${Math.round(computedCooldown / 1000)}s cooldown)`,
+              });
+
+              const hasReadyBackup = pool.some(
+                (k) =>
+                  k.id !== activeKey.id &&
+                  k.status !== 'exhausted' &&
+                  (!k.cooldownUntil || k.cooldownUntil <= Date.now())
+              );
+
+              if (hasReadyBackup) {
                 callbacks.onLog(
                   makeLog(
                     'warn',
-                    `${activeKey.label} hit rate limit on ${file.name} — auto-switching model & retrying`
+                    `${activeKey.label} rate-limited on ${file.name} — rotating to backup key`
                   )
                 );
               } else {
-                const backoff = Math.min(4000, 600 * attempts + Math.random() * 400);
                 callbacks.onLog(
-                  makeLog('warn', `${activeKey.label} rate limited on ${file.name} — retrying in ${Math.round(backoff)}ms`)
+                  makeLog(
+                    'warn',
+                    `Free tier rate limit reached — pausing ${Math.round(
+                      computedCooldown / 1000
+                    )}s before resuming ${file.name}`
+                  )
                 );
-                await new Promise((r) => setTimeout(r, backoff));
+                await sleep(computedCooldown, signal);
               }
             } else {
-              const backoff = Math.min(3000, 450 * attempts + Math.random() * 350);
+              errorAttempts++;
+              const backoff = Math.min(8000, 750 * errorAttempts + Math.random() * 450);
               callbacks.onLog(
-                makeLog('warn', `Retry #${attempts} for ${file.name} (${errMsg.slice(0, 80)})`)
+                makeLog(
+                  'warn',
+                  `Retry #${errorAttempts} for ${file.name} (${errMsg.slice(0, 80)})`
+                )
               );
-              await new Promise((r) => setTimeout(r, backoff));
+              await sleep(backoff, signal);
             }
 
-            callbacks.onProgress(completed, files.length, totalRetries);
+            callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
             continue;
           }
 
+          activeKey.consecutive429s = 0;
           activeKey.requestsSucceeded += 1;
           callbacks.onKeyStatusChange(activeKey.id, {
             status: 'ready',
+            cooldownUntil: 0,
             requestsSucceeded: activeKey.requestsSucceeded,
             lastError: undefined,
           });
 
+          const totalTries = errorAttempts + rateLimitWaits + 1;
           const item: ExtractedMetadataItem = {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             originalFilename: file.name,
@@ -223,62 +335,96 @@ export async function runHighSpeedBatch(params: {
             contentType: payload.metadata.contentType,
             category: payload.metadata.category,
             modelUsed: payload.modelUsed || activeKey.modelId,
-            attempts,
+            attempts: totalTries,
           };
 
           results.push(item);
+          pendingItems.push(item);
           completed++;
-          callbacks.onItemSuccess(item);
-          callbacks.onProgress(completed, files.length, totalRetries);
+          callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
           callbacks.onLog(
             makeLog(
               'success',
-              `[${completed}/${files.length}] ${file.name} extracted via ${item.modelUsed}${
-                attempts > 1 ? ` (recovered in ${attempts} tries)` : ''
+              `[${completed}/${files.length}] ${file.name} via ${item.modelUsed}${
+                totalTries > 1 ? ` (recovered after ${totalTries} tries)` : ''
               }`
             )
           );
           return;
         } catch (err: unknown) {
           if (signal.aborted) return;
+          errorAttempts++;
           totalRetries++;
-          const msg = err instanceof Error ? err.message : String(err);
-          const backoff = Math.min(3000, 500 * attempts + Math.random() * 300);
-          callbacks.onLog(makeLog('warn', `Network retry #${attempts} for ${file.name}: ${msg.slice(0, 70)}`));
-          callbacks.onProgress(completed, files.length, totalRetries);
-          await new Promise((r) => setTimeout(r, backoff));
+          const msg =
+            err instanceof Error && err.name === 'AbortError'
+              ? 'Request timeout (45s)'
+              : err instanceof Error
+                ? err.message
+                : String(err);
+          lastError = msg;
+          const backoff = Math.min(6000, 800 * errorAttempts + Math.random() * 400);
+          callbacks.onLog(
+            makeLog('warn', `Retry #${errorAttempts} for ${file.name}: ${msg.slice(0, 70)}`)
+          );
+          callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+          await sleep(backoff, signal);
+        } finally {
+          window.clearTimeout(reqTimeout);
+          signal.removeEventListener('abort', onParentAbort);
         }
       }
 
       if (!signal.aborted) {
-        // Fallback synthesis only if user aborted? No, we shouldn't mask real auth failures, throw clean message
-        throw new Error(`Could not extract ${file.name} after ${maxAttempts} attempts`);
+        failedFiles.push({ file, reason: lastError });
+        completed++;
+        callbacks.onLog(
+          makeLog('error', `Could not extract ${file.name}: ${lastError.slice(0, 100)}`)
+        );
+        callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
       }
     } finally {
-      // Explicitly drop base64 image reference immediately after extraction so no images are retained
       compressed = null;
     }
   };
 
-  const workers = Array.from({ length: Math.min(concurrency, files.length) }, async () => {
-    while (!signal.aborted) {
-      const idx = nextFileIdx++;
-      if (idx >= files.length) break;
-      await processSingleFile(files[idx]);
-    }
-  });
+  try {
+    const workerCount = Math.min(concurrency, files.length);
+    const workers = Array.from({ length: workerCount }, async (_unused, workerIdx) => {
+      if (workerIdx > 0) {
+        await sleep(workerIdx * 140, signal);
+      }
+      while (!signal.aborted && !fatalAuthStop) {
+        const idx = nextFileIdx++;
+        if (idx >= files.length) break;
+        await processSingleFile(files[idx]);
+      }
+    });
 
-  await Promise.all(workers);
+    await Promise.all(workers);
+  } finally {
+    window.clearInterval(flushTimer);
+    flushPendingItems();
+  }
 
   const durationSeconds = (performance.now() - startTime) / 1000;
   if (!signal.aborted) {
     callbacks.onLog(
       makeLog(
-        'info',
-        `Completed ${results.length}/${files.length} images in ${durationSeconds.toFixed(1)}s (${totalRetries} auto-retries). Source images discarded from memory.`
+        failedFiles.length > 0 ? 'warn' : 'info',
+        `Completed ${results.length}/${files.length} images in ${durationSeconds.toFixed(1)}s (${totalRetries} retries${
+          failedFiles.length > 0 ? `, ${failedFiles.length} failed` : ''
+        }).`
       )
     );
   }
 
-  return { results, retries: totalRetries, durationSeconds };
+  return {
+    results,
+    failedFiles,
+    retries: totalRetries,
+    durationSeconds,
+    fatalError: fatalAuthStop
+      ? 'All connected API keys failed authentication. Partial results were kept.'
+      : undefined,
+  };
 }

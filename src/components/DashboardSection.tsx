@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Download, Search, Trash2, Terminal, FileSpreadsheet, History, Shield } from 'lucide-react';
+import { Download, Search, Trash2, Terminal, FileSpreadsheet, History, Shield, RotateCcw } from 'lucide-react';
 import {
   convertFilenameExtension,
   type ExtractedMetadataItem,
@@ -12,6 +12,7 @@ interface DashboardSectionProps {
   totalFiles: number;
   processedCount: number;
   retriesCount: number;
+  failedCount: number;
   activeModelsCount: number;
   elapsedSeconds: number;
   isProcessing: boolean;
@@ -23,6 +24,7 @@ interface DashboardSectionProps {
   recentBatches: BatchRecord[];
   onUpdateItemTitle: (id: string, newTitle: string) => void;
   onDownloadCsvs: () => void;
+  onRetryFailed: () => void;
   onClearSessionNow: () => void;
   onDeleteBatch: (batchId: string) => void;
   onClearLogs: () => void;
@@ -32,6 +34,7 @@ export function DashboardSection({
   totalFiles,
   processedCount,
   retriesCount,
+  failedCount,
   activeModelsCount,
   elapsedSeconds,
   isProcessing,
@@ -43,11 +46,13 @@ export function DashboardSection({
   recentBatches,
   onUpdateItemTitle,
   onDownloadCsvs,
+  onRetryFailed,
   onClearSessionNow,
   onDeleteBatch,
   onClearLogs,
 }: DashboardSectionProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(150);
 
   const pct = totalFiles > 0 ? Math.min(100, Math.round((processedCount / totalFiles) * 100)) : 0;
   const speedPerMin =
@@ -96,7 +101,18 @@ export function DashboardSection({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {failedCount > 0 && !isProcessing && (
+              <button
+                type="button"
+                onClick={onRetryFailed}
+                className="btn-3d-dark py-2 px-2.5 rounded-lg text-[11px] font-medium text-amber-300 hover:text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Retry {failedCount} Failed</span>
+              </button>
+            )}
+
             {autoCleanSeconds !== null && results.length > 0 && (
               <button
                 type="button"
@@ -206,7 +222,7 @@ export function DashboardSection({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5 text-xs">
-                {filteredResults.map((row) => {
+                {filteredResults.slice(0, visibleLimit).map((row) => {
                   const csvFilename = convertFilenameExtension(row.originalFilename, targetFormat);
                   return (
                     <tr key={row.id} className="hover:bg-white/[0.02]">
@@ -238,6 +254,20 @@ export function DashboardSection({
               </tbody>
             </table>
           </div>
+          {filteredResults.length > visibleLimit && (
+            <div className="mt-2 flex items-center justify-between text-[11px] text-zinc-400">
+              <span>
+                Showing {visibleLimit} of {filteredResults.length} rows (all {results.length} included in CSV)
+              </span>
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((v) => v + 250)}
+                className="text-red-400 hover:text-red-300 font-medium cursor-pointer"
+              >
+                Show More
+              </button>
+            </div>
+          )}
         </div>
       )}
 
