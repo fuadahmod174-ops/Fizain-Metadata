@@ -1,0 +1,497 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Layers, LogOut, CheckCircle2 } from 'lucide-react';
+import {
+  auth,
+  onAuthStateChanged,
+  signOutUser,
+  syncUserProfile,
+  recordExportBatch,
+  fetchRecentBatches,
+  deleteBatchRecord,
+  type User,
+  type BatchRecord,
+  type TargetFormat,
+} from './lib/firebase';
+import type { ConnectedKey } from './data/models';
+import {
+  downloadSelectedPlatformCsvs,
+  type ExtractedMetadataItem,
+  type StockPlatformId,
+} from './utils/csvExporter';
+import type { DetectedImageFile } from './utils/imageProcessor';
+import { runHighSpeedBatch, type LogEntry } from './utils/batchRunner';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { LoginGate } from './components/LoginGate';
+import { ModelPoolSection } from './components/ModelPoolSection';
+import { FolderExportSection } from './components/FolderExportSection';
+import { DashboardSection } from './components/DashboardSection';
+
+const KEYS_STORAGE_PREFIX = 'fizainmetadata_keys_v1_';
+const LEGACY_KEYS_STORAGE_PREFIX = 'crimsonstock_keys_v1_';
+const AUTO_CLEAR_SECONDS = 60;
+
+function WorkspaceApp() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+
+  const [hasServerGeminiKey, setHasServerGeminiKey] = useState(false);
+  const [useServerFallback, setUseServerFallback] = useState(true);
+  const [connectedKeys, setConnectedKeys] = useState<ConnectedKey[]>([]);
+
+  const [files, setFiles] = useState<DetectedImageFile[]>([]);
+  const [folderName, setFolderName] = useState('');
+  const [selectedPlatforms, setSelectedPlatforms] = useState<StockPlatformId[]>([
+    'adobe_stock',
+    'shutterstock',
+    'istock',
+    'freepik',
+  ]);
+  const [targetFormat, setTargetFormat] = useState<TargetFormat>('original');
+
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [processedCount, setProcessedCount] = useState(0);
+  const [retriesCount, setRetriesCount] = useState(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [autoCleanSeconds, setAutoCleanSeconds] = useState<number | null>(null);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [results, setResults] = useState<ExtractedMetadataItem[]>([]);
+  const [recentBatches, setRecentBatches] = useState<BatchRecord[]>([]);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const autoCleanTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    fetch('/api/server-capabilities')
+      .then((r) => r.json())
+      .then((data: { hasServerGeminiKey?: boolean }) => {
+        setHasServerGeminiKey(Boolean(data.hasServerGeminiKey));
+      })
+      .catch(() => setHasServerGeminiKey(false));
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+      if (currentUser) {
+        try {
+          await syncUserProfile(currentUser);
+          const history = await fetchRecentBatches(currentUser.uid);
+          setRecentBatches(history);
+        } catch (err) {
+          console.error(err);
+        }
+      } else {
+        setRecentBatches([]);
+      }
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      setConnectedKeys([]);
+      return;
+    }
+    try {
+      const raw =
+        localStorage.getItem(`${KEYS_STORAGE_PREFIX}${user.uid}`) ||
+        localStorage.getItem(`${LEGACY_KEYS_STORAGE_PREFIX}${user.uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as ConnectedKey[];
+        if (Array.isArray(parsed)) {
+          setConnectedKeys(parsed);
+        }
+      }
+    } catch {
+      setConnectedKeys([]);
+    }
+  }, [user?.uid]);
+
+  const persistKeys = useCallback(
+    (next: ConnectedKey[]) => {
+      setConnectedKeys(next);
+      if (user?.uid) {
+        try {
+          localStorage.setItem(`${KEYS_STORAGE_PREFIX}${user.uid}`, JSON.stringify(next));
+        } catch {
+          // ignore storage quota
+        }
+      }
+    },
+    [user?.uid]
+  );
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => setToastMsg(null), 4500);
+  }, []);
+
+  const cancelAutoClean = useCallback(() => {
+    if (autoCleanTimerRef.current !== null) {
+      clearInterval(autoCleanTimerRef.current);
+      autoCleanTimerRef.current = null;
+    }
+    setAutoCleanSeconds(null);
+  }, []);
+
+  const clearExportSessionData = useCallback(
+    (reason?: string) => {
+      cancelAutoClean();
+      setFiles([]);
+      setFolderName('');
+      setResults([]);
+      setLogs([]);
+      setProcessedCount(0);
+      setRetriesCount(0);
+      setElapsedSeconds(0);
+      try {
+        sessionStorage.clear();
+      } catch {
+        // ignore
+      }
+      if (reason) {
+        showToast(reason);
+      }
+    },
+    [cancelAutoClean, showToast]
+  );
+
+  const startAutoCleanCountdown = useCallback(() => {
+    cancelAutoClean();
+    setAutoCleanSeconds(AUTO_CLEAR_SECONDS);
+    autoCleanTimerRef.current = window.setInterval(() => {
+      setAutoCleanSeconds((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          clearInterval(autoCleanTimerRef.current!);
+          autoCleanTimerRef.current = null;
+          clearExportSessionData('Cleaned exported images & session data after 1 minute for safety.');
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+  }, [cancelAutoClean, clearExportSessionData]);
+
+  useEffect(() => {
+    return () => {
+      if (autoCleanTimerRef.current !== null) clearInterval(autoCleanTimerRef.current);
+      if (timerRef.current !== null) clearInterval(timerRef.current);
+    };
+  }, []);
+
+  const handleAddKey = (key: ConnectedKey) => {
+    persistKeys([key, ...connectedKeys]);
+  };
+
+  const handleRemoveKey = (id: string) => {
+    persistKeys(connectedKeys.filter((k) => k.id !== id));
+  };
+
+  const handleToggleKey = (id: string) => {
+    persistKeys(
+      connectedKeys.map((k) => (k.id === id ? { ...k, enabled: !k.enabled, status: 'ready' } : k))
+    );
+  };
+
+  const handleFilesSelected = (picked: DetectedImageFile[], name: string) => {
+    cancelAutoClean();
+    setFiles(picked);
+    setFolderName(name);
+    setProcessedCount(0);
+    setRetriesCount(0);
+    setElapsedSeconds(0);
+    setResults([]);
+  };
+
+  const handleTogglePlatform = (id: StockPlatformId) => {
+    setSelectedPlatforms((prev) =>
+      prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]
+    );
+  };
+
+  const handleSelectAllPlatforms = () => {
+    setSelectedPlatforms([
+      'adobe_stock',
+      'shutterstock',
+      'istock',
+      'freepik',
+      'vecteezy',
+      'dreamstime',
+      'others',
+    ]);
+  };
+
+  const activeModelsCount =
+    connectedKeys.filter((k) => k.enabled && k.apiKey.trim().length > 0).length +
+    (hasServerGeminiKey && useServerFallback ? 1 : 0);
+
+  const canStart = files.length > 0 && selectedPlatforms.length > 0 && activeModelsCount > 0;
+
+  const handleDownloadCsvs = async (
+    itemsToExport: ExtractedMetadataItem[] = results,
+    durationSec: number = elapsedSeconds
+  ) => {
+    if (itemsToExport.length === 0 || selectedPlatforms.length === 0) return;
+
+    const outcome = await downloadSelectedPlatformCsvs(
+      selectedPlatforms,
+      itemsToExport,
+      targetFormat,
+      folderName
+    );
+
+    showToast(
+      outcome.mode === 'folder'
+        ? `Downloaded ${outcome.fileCount} platform CSVs in folder archive (${outcome.downloadName}).`
+        : `Downloaded ${outcome.downloadName} to Downloads.`
+    );
+
+    if (user?.uid) {
+      try {
+        await recordExportBatch({
+          uid: user.uid,
+          folderName: folderName || 'Image Batch',
+          totalImages: files.length || itemsToExport.length,
+          successCount: itemsToExport.length,
+          targetFormat,
+          platforms: selectedPlatforms,
+          durationSeconds: durationSec,
+        });
+        const history = await fetchRecentBatches(user.uid);
+        setRecentBatches(history);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    startAutoCleanCountdown();
+  };
+
+  const handleStartBatch = async () => {
+    if (!canStart || isProcessing) return;
+
+    cancelAutoClean();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsProcessing(true);
+    setProcessedCount(0);
+    setRetriesCount(0);
+    setElapsedSeconds(0);
+    setResults([]);
+    setLogs([]);
+
+    const startMs = performance.now();
+    timerRef.current = window.setInterval(() => {
+      setElapsedSeconds((performance.now() - startMs) / 1000);
+    }, 200);
+
+    try {
+      const rawFiles = files.map((f) => f.file);
+      const { results: batchResults, durationSeconds } = await runHighSpeedBatch({
+        files: rawFiles,
+        keys: connectedKeys,
+        useServerGeminiFallback: hasServerGeminiKey && useServerFallback,
+        targetFormat,
+        signal: controller.signal,
+        callbacks: {
+          onLog: (entry) => {
+            setLogs((prev) => [...prev.slice(-199), entry]);
+          },
+          onItemSuccess: (item) => {
+            setResults((prev) => [...prev, item]);
+          },
+          onProgress: (done, _total, retries) => {
+            setProcessedCount(done);
+            setRetriesCount(retries);
+          },
+          onKeyStatusChange: (keyId, patch) => {
+            setConnectedKeys((prev) =>
+              prev.map((k) => (k.id === keyId ? { ...k, ...patch } : k))
+            );
+          },
+        },
+      });
+
+      setElapsedSeconds(durationSeconds);
+      // Clear file references from memory immediately after extraction finishes
+      setFiles([]);
+
+      if (!controller.signal.aborted && batchResults.length > 0) {
+        await handleDownloadCsvs(batchResults, durationSeconds);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setLogs((prev) => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
+          level: 'error',
+          message: msg,
+        },
+      ]);
+      showToast(msg);
+    } finally {
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      setIsProcessing(false);
+      abortRef.current = null;
+    }
+  };
+
+  const handleStopBatch = () => {
+    abortRef.current?.abort();
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    setIsProcessing(false);
+    setLogs((prev) => [
+      ...prev,
+      {
+        id: `stop-${Date.now()}`,
+        timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
+        level: 'warn',
+        message: 'Batch stopped by user.',
+      },
+    ]);
+  };
+
+  const handleDeleteBatch = async (batchId: string) => {
+    if (!user?.uid) return;
+    await deleteBatchRecord(user.uid, batchId);
+    setRecentBatches((prev) => prev.filter((b) => b.id !== batchId));
+  };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-obsidian-grid flex items-center justify-center">
+        <div className="w-8 h-8 rounded-full border-2 border-red-600 border-t-transparent animate-spin" />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginGate />;
+  }
+
+  return (
+    <div className="min-h-screen bg-obsidian-grid flex flex-col">
+      {/* Compact 3-Zone Top Bar */}
+      <header className="sticky top-0 z-30 backdrop-blur-md bg-[#08080a]/85 border-b border-white/8">
+        <div className="max-w-5xl mx-auto px-4 py-2.5 flex items-center justify-between gap-6">
+          <a
+            href="#models"
+            className="flex items-center gap-2 text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+          >
+            <span className="cube-badge-3d w-7 h-7 rounded-lg flex items-center justify-center">
+              <Layers className="w-3.5 h-3.5 text-white" />
+            </span>
+            <span>Fizain Metadata</span>
+          </a>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="hidden sm:flex items-center gap-2 text-xs text-zinc-300">
+              {user.photoURL && (
+                <img
+                  src={user.photoURL}
+                  alt={user.displayName || 'User avatar'}
+                  referrerPolicy="no-referrer"
+                  className="w-6 h-6 rounded-full border border-white/15 object-cover"
+                />
+              )}
+              <span className="truncate max-w-[120px]">{user.displayName || user.email}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => signOutUser()}
+              className="btn-3d-dark px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-3 h-3 text-red-400" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-4 space-y-4">
+        <h1 className="sr-only">
+          Fizain Metadata — Free AI Metadata Extractor and Stock CSV Generator
+        </h1>
+        {toastMsg && (
+          <div className="surface-3d rounded-xl px-3.5 py-2 border-red-500/40 flex items-center gap-2 text-xs text-zinc-100">
+            <CheckCircle2 className="w-3.5 h-3.5 text-red-400 shrink-0" />
+            <span>{toastMsg}</span>
+          </div>
+        )}
+
+        <ModelPoolSection
+          connectedKeys={connectedKeys}
+          hasServerGeminiKey={hasServerGeminiKey}
+          useServerFallback={useServerFallback}
+          onToggleServerFallback={setUseServerFallback}
+          onAddKey={handleAddKey}
+          onRemoveKey={handleRemoveKey}
+          onToggleKey={handleToggleKey}
+        />
+
+        <FolderExportSection
+          files={files}
+          folderName={folderName}
+          selectedPlatforms={selectedPlatforms}
+          targetFormat={targetFormat}
+          isProcessing={isProcessing}
+          canStart={canStart}
+          onFilesSelected={handleFilesSelected}
+          onClearFiles={() => {
+            setFiles([]);
+            setFolderName('');
+          }}
+          onTogglePlatform={handleTogglePlatform}
+          onSelectAllPlatforms={handleSelectAllPlatforms}
+          onTargetFormatChange={setTargetFormat}
+          onStartBatch={handleStartBatch}
+          onStopBatch={handleStopBatch}
+        />
+
+        <DashboardSection
+          totalFiles={files.length || results.length}
+          processedCount={processedCount}
+          retriesCount={retriesCount}
+          activeModelsCount={activeModelsCount}
+          elapsedSeconds={elapsedSeconds}
+          isProcessing={isProcessing}
+          autoCleanSeconds={autoCleanSeconds}
+          logs={logs}
+          results={results}
+          targetFormat={targetFormat}
+          selectedPlatforms={selectedPlatforms}
+          recentBatches={recentBatches}
+          onUpdateItemTitle={(id, newTitle) =>
+            setResults((prev) => prev.map((r) => (r.id === id ? { ...r, title: newTitle } : r)))
+          }
+          onDownloadCsvs={() => handleDownloadCsvs()}
+          onClearSessionNow={() =>
+            clearExportSessionData('Exported items cleared from browser memory.')
+          }
+          onDeleteBatch={handleDeleteBatch}
+          onClearLogs={() => setLogs([])}
+        />
+      </main>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <WorkspaceApp />
+    </ErrorBoundary>
+  );
+}

@@ -1,0 +1,113 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated user profile registered via Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google email address.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional profile avatar URL.",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "ExportBatch": {
+      "title": "ExportBatch",
+      "description": "Metadata summary of a completed CSV batch export (never stores image files or API keys).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "folderName": {
+          "type": "string",
+          "description": "Source folder name processed.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "totalImages": {
+          "type": "integer",
+          "description": "Total number of images processed in the batch."
+        },
+        "successCount": {
+          "type": "integer",
+          "description": "Number of images successfully extracted."
+        },
+        "targetFormat": {
+          "type": "string",
+          "enum": ["original", "eps", "ai", "svg", "pdf"],
+          "description": "Target filename extension for CSV export."
+        },
+        "platforms": {
+          "type": "array",
+          "description": "List of stock platforms exported."
+        },
+        "durationSeconds": {
+          "type": "number",
+          "description": "Processing duration in seconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "folderName",
+        "totalImages",
+        "successCount",
+        "targetFormat",
+        "platforms",
+        "durationSeconds",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user profile isolated to the authenticated owner."
+    },
+    "/users/{userId}/batches/{batchId}": {
+      "schema": { "$ref": "#/entities/ExportBatch" },
+      "description": "User's CSV export batch history summaries."
+    }
+  }
+}

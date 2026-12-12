@@ -1,0 +1,271 @@
+import { useState } from 'react';
+import {
+  KeyRound,
+  ExternalLink,
+  Plus,
+  Trash2,
+  CheckCircle2,
+  AlertCircle,
+  Clock,
+  Power,
+  Loader2,
+} from 'lucide-react';
+import { AI_MODELS, getModelDef, type ConnectedKey } from '../data/models';
+
+interface ModelPoolSectionProps {
+  connectedKeys: ConnectedKey[];
+  hasServerGeminiKey: boolean;
+  useServerFallback: boolean;
+  onToggleServerFallback: (val: boolean) => void;
+  onAddKey: (key: ConnectedKey) => void;
+  onRemoveKey: (id: string) => void;
+  onToggleKey: (id: string) => void;
+}
+
+export function ModelPoolSection({
+  connectedKeys,
+  hasServerGeminiKey,
+  useServerFallback,
+  onToggleServerFallback,
+  onAddKey,
+  onRemoveKey,
+  onToggleKey,
+}: ModelPoolSectionProps) {
+  const [selectedModelId, setSelectedModelId] = useState<string>(AI_MODELS[0].id);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [customBaseUrl, setCustomBaseUrl] = useState('');
+  const [customModelName, setCustomModelName] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const selectedModel = getModelDef(selectedModelId);
+
+  const handleConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = apiKeyInput.trim();
+    if (!trimmed) {
+      setFeedback({ type: 'err', text: 'Paste an API key first.' });
+      return;
+    }
+    if (selectedModel.providerId === 'custom' && (!customBaseUrl.trim() || !customModelName.trim())) {
+      setFeedback({ type: 'err', text: 'Enter Custom Base URL and Model ID.' });
+      return;
+    }
+
+    setTesting(true);
+    setFeedback(null);
+
+    try {
+      const res = await fetch('/api/test-key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: selectedModel.providerId,
+          modelId: selectedModel.id,
+          apiKey: trimmed,
+          customBaseUrl: customBaseUrl.trim(),
+          customModelName: customModelName.trim(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+
+      if (!res.ok || !data.ok) {
+        setFeedback({
+          type: 'err',
+          text: data.error || 'Connection failed. Check your API key.',
+        });
+        setTesting(false);
+        return;
+      }
+
+      const newEntry: ConnectedKey = {
+        id: `${selectedModel.providerId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        providerId: selectedModel.providerId,
+        modelId: selectedModel.id,
+        label:
+          selectedModel.providerId === 'custom'
+            ? customModelName.trim()
+            : `${selectedModel.providerName} · ${selectedModel.modelName}`,
+        apiKey: trimmed,
+        customBaseUrl: selectedModel.providerId === 'custom' ? customBaseUrl.trim() : undefined,
+        customModelName: selectedModel.providerId === 'custom' ? customModelName.trim() : undefined,
+        enabled: true,
+        status: 'ready',
+        requestsSucceeded: 0,
+      };
+
+      onAddKey(newEntry);
+      setApiKeyInput('');
+      setFeedback({ type: 'ok', text: `Connected ${newEntry.label}.` });
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Network error testing key.',
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <section id="models" className="surface-3d rounded-xl p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h2 className="text-sm font-bold text-white tracking-tight">
+          1. AI Models &amp; API Keys
+        </h2>
+
+        {hasServerGeminiKey && (
+          <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={useServerFallback}
+              onChange={(e) => onToggleServerFallback(e.target.checked)}
+              className="accent-red-600 w-3.5 h-3.5 rounded cursor-pointer"
+            />
+            <span>Built-in Gemini Fallback</span>
+          </label>
+        )}
+      </div>
+
+      <form onSubmit={handleConnect} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+        <div className="md:col-span-5 flex items-center gap-2">
+          <select
+            id="model-select"
+            value={selectedModelId}
+            onChange={(e) => {
+              setSelectedModelId(e.target.value);
+              setFeedback(null);
+            }}
+            aria-label="Select AI Model"
+            className="w-full well-3d rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-red-500/70"
+          >
+            {AI_MODELS.map((m) => (
+              <option key={m.id} value={m.id} className="bg-zinc-950 text-zinc-100">
+                {m.providerName} — {m.modelName}
+              </option>
+            ))}
+          </select>
+          <a
+            href={selectedModel.apiKeyUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-red-400 hover:text-red-300 transition-colors whitespace-nowrap shrink-0"
+          >
+            <span>Get Key</span>
+            <ExternalLink className="w-3 h-3" />
+          </a>
+        </div>
+
+        <div className="md:col-span-5 relative">
+          <KeyRound className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            id="api-key-input"
+            type="password"
+            value={apiKeyInput}
+            onChange={(e) => setApiKeyInput(e.target.value)}
+            placeholder={selectedModel.apiKeyPlaceholder}
+            autoComplete="off"
+            aria-label="API Key"
+            className="w-full well-3d rounded-lg pl-8 pr-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-red-500/70"
+          />
+        </div>
+
+        <div className="md:col-span-2">
+          <button
+            type="submit"
+            disabled={testing}
+            className="btn-3d-red w-full py-2 px-3 rounded-lg text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+          >
+            {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+            <span>{testing ? 'Testing' : 'Add Key'}</span>
+          </button>
+        </div>
+
+        {selectedModel.providerId === 'custom' && (
+          <div className="md:col-span-12 grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input
+              type="url"
+              value={customBaseUrl}
+              onChange={(e) => setCustomBaseUrl(e.target.value)}
+              placeholder="Base URL (e.g. https://api.example.com/v1)"
+              className="well-3d rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-red-500/70"
+            />
+            <input
+              type="text"
+              value={customModelName}
+              onChange={(e) => setCustomModelName(e.target.value)}
+              placeholder="Model Name"
+              className="well-3d rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-red-500/70"
+            />
+          </div>
+        )}
+      </form>
+
+      {feedback && (
+        <div
+          className={`mt-2.5 rounded-lg px-3 py-1.5 text-xs flex items-center gap-2 ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-950/40 border border-emerald-700/40 text-emerald-300'
+              : 'bg-red-950/50 border border-red-700/50 text-red-200'
+          }`}
+        >
+          {feedback.type === 'ok' ? (
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
+      {connectedKeys.length > 0 && (
+        <div className="mt-3 pt-3 border-t border-white/8 flex flex-wrap gap-2">
+          {connectedKeys.map((k) => (
+            <div
+              key={k.id}
+              className={`well-3d rounded-lg px-2.5 py-1.5 flex items-center gap-2 text-xs ${
+                !k.enabled ? 'opacity-45' : ''
+              }`}
+            >
+              <span className="font-medium text-zinc-200 max-w-[190px] truncate">{k.label}</span>
+              <span
+                className={`font-mono tabular-nums text-[11px] ${
+                  k.status === 'ready'
+                    ? 'text-emerald-400'
+                    : k.status === 'cooldown'
+                      ? 'text-amber-400'
+                      : 'text-red-400'
+                }`}
+              >
+                {k.status === 'ready' && `${k.requestsSucceeded} ok`}
+                {k.status === 'cooldown' && (
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="w-3 h-3" /> Swap
+                  </span>
+                )}
+                {k.status === 'exhausted' && 'Auth Err'}
+                {k.status === 'error' && 'Retry'}
+              </span>
+              <button
+                type="button"
+                onClick={() => onToggleKey(k.id)}
+                title={k.enabled ? 'Disable' : 'Enable'}
+                className="p-1 rounded text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <Power className={`w-3 h-3 ${k.enabled ? 'text-emerald-400' : 'text-zinc-600'}`} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onRemoveKey(k.id)}
+                title="Remove"
+                className="p-1 rounded text-zinc-400 hover:text-red-400 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,325 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { FolderOpen, Images, Play, Square, Check, Trash2 } from 'lucide-react';
+import {
+  STOCK_PLATFORMS,
+  type StockPlatformId,
+} from '../utils/csvExporter';
+import {
+  extractFolderName,
+  normalizeSelectedFiles,
+  readDroppedItems,
+  type DetectedImageFile,
+} from '../utils/imageProcessor';
+import type { TargetFormat } from '../lib/firebase';
+
+interface FolderExportSectionProps {
+  files: DetectedImageFile[];
+  folderName: string;
+  selectedPlatforms: StockPlatformId[];
+  targetFormat: TargetFormat;
+  isProcessing: boolean;
+  canStart: boolean;
+  onFilesSelected: (files: DetectedImageFile[], folderName: string) => void;
+  onClearFiles: () => void;
+  onTogglePlatform: (id: StockPlatformId) => void;
+  onSelectAllPlatforms: () => void;
+  onTargetFormatChange: (fmt: TargetFormat) => void;
+  onStartBatch: () => void;
+  onStopBatch: () => void;
+}
+
+const FORMAT_OPTIONS: Array<{ id: TargetFormat; label: string }> = [
+  { id: 'original', label: 'Original' },
+  { id: 'eps', label: '.eps' },
+  { id: 'ai', label: '.ai' },
+  { id: 'svg', label: '.svg' },
+  { id: 'pdf', label: '.pdf' },
+];
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function FolderExportSection({
+  files,
+  folderName,
+  selectedPlatforms,
+  targetFormat,
+  isProcessing,
+  canStart,
+  onFilesSelected,
+  onClearFiles,
+  onTogglePlatform,
+  onSelectAllPlatforms,
+  onTargetFormatChange,
+  onStartBatch,
+  onStopBatch,
+}: FolderExportSectionProps) {
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const filesInputRef = useRef<HTMLInputElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Create lightweight preview URLs for detected files and revoke them automatically when files clear or unmount
+  const previews = useMemo(() => {
+    return files.slice(0, 120).map((item) => ({
+      relativePath: item.relativePath,
+      name: item.file.name,
+      size: formatBytes(item.file.size),
+      url: URL.createObjectURL(item.file),
+    }));
+  }, [files]);
+
+  useEffect(() => {
+    return () => {
+      previews.forEach((p) => URL.revokeObjectURL(p.url));
+    };
+  }, [previews]);
+
+  const handleFolderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = normalizeSelectedFiles(Array.from(e.target.files || []));
+    if (picked.length > 0) {
+      onFilesSelected(picked, extractFolderName(picked));
+    }
+    e.target.value = '';
+  };
+
+  const handleFilesChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = normalizeSelectedFiles(Array.from(e.target.files || []));
+    if (picked.length > 0) {
+      onFilesSelected(picked, `Selected (${picked.length} images)`);
+    }
+    e.target.value = '';
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (isProcessing) return;
+    const { files: dropped, folderName: name } = await readDroppedItems(e.dataTransfer);
+    if (dropped.length > 0) {
+      onFilesSelected(dropped, name);
+    }
+  };
+
+  const jpgCount = useMemo(
+    () => files.filter((f) => /\.(jpe?g)$/i.test(f.file.name)).length,
+    [files]
+  );
+
+  return (
+    <section id="workspace" className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+      {/* Left: Folder Picker + Detected JPG Files List */}
+      <div className="lg:col-span-5 surface-3d rounded-xl p-4 flex flex-col justify-between gap-2.5">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold text-white tracking-tight">2. Image Folder</h2>
+          <span className="text-[11px] text-zinc-500">Auto-deleted after scan</span>
+        </div>
+
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isProcessing) setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleDrop}
+          className={`well-3d rounded-xl p-3 flex-1 flex flex-col justify-between border border-dashed transition-colors ${
+            isDragging
+              ? 'border-red-500 bg-red-950/20'
+              : 'border-zinc-800 hover:border-red-600/40'
+          }`}
+        >
+          {files.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-3">
+              <p className="text-xs font-medium text-zinc-300 mb-2.5">
+                Drop folder here or select JPG / image files
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={() => folderInputRef.current?.click()}
+                  className="btn-3d-red px-3 py-1.5 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>Select Folder</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={() => filesInputRef.current?.click()}
+                  className="btn-3d-dark px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Images className="w-3.5 h-3.5" />
+                  <span>Files</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white truncate">{folderName}</p>
+                  <p className="text-[11px] text-red-400 font-mono tabular-nums">
+                    {files.length} total {jpgCount > 0 ? `· ${jpgCount} JPG` : ''}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => folderInputRef.current?.click()}
+                    className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    Change
+                  </button>
+                  {!isProcessing && (
+                    <button
+                      type="button"
+                      onClick={onClearFiles}
+                      title="Clear selection"
+                      className="btn-3d-dark p-1.5 rounded-lg text-zinc-400 hover:text-red-400 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Scrollable preview of JPG & image files inside selected folder */}
+              <div className="bg-black/45 border border-white/6 rounded-lg max-h-32 overflow-y-auto divide-y divide-white/5">
+                {previews.map((item) => (
+                  <div
+                    key={item.relativePath}
+                    className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <img
+                        src={item.url}
+                        alt={item.name}
+                        loading="lazy"
+                        className="w-7 h-7 rounded object-cover border border-white/10 shrink-0 bg-zinc-900"
+                      />
+                      <span className="font-mono text-zinc-200 truncate" title={item.relativePath}>
+                        {item.relativePath}
+                      </span>
+                    </div>
+                    <span className="text-zinc-500 font-mono tabular-nums shrink-0">
+                      {item.size}
+                    </span>
+                  </div>
+                ))}
+                {files.length > previews.length && (
+                  <div className="px-2 py-1.5 text-[11px] text-zinc-500 text-center font-mono">
+                    +{files.length - previews.length} more images queued
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            accept="image/*"
+            {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+            onChange={handleFolderChange}
+            className="hidden"
+          />
+          <input
+            ref={filesInputRef}
+            type="file"
+            multiple
+            accept="image/*"
+            onChange={handleFilesChange}
+            className="hidden"
+          />
+        </div>
+      </div>
+
+      {/* Right: Compact Platforms, Vector Format & Start */}
+      <div className="lg:col-span-7 surface-3d rounded-xl p-4 flex flex-col justify-between gap-3.5">
+        <div>
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <h2 className="text-sm font-bold text-white tracking-tight">3. Platforms &amp; Format</h2>
+            <button
+              type="button"
+              onClick={onSelectAllPlatforms}
+              className="text-[11px] font-medium text-red-400 hover:text-red-300 cursor-pointer whitespace-nowrap"
+            >
+              Select All
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            {STOCK_PLATFORMS.map((platform) => {
+              const active = selectedPlatforms.includes(platform.id);
+              return (
+                <button
+                  key={platform.id}
+                  type="button"
+                  onClick={() => onTogglePlatform(platform.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium text-left flex items-center justify-between gap-1.5 transition-all cursor-pointer ${
+                    active
+                      ? 'bg-red-600/20 border border-red-500/60 text-white'
+                      : 'well-3d text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <span className="truncate">{platform.name}</span>
+                  {active && <Check className="w-3 h-3 text-red-400 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[11px] text-zinc-400 mr-1">Format:</span>
+            {FORMAT_OPTIONS.map((opt) => {
+              const active = targetFormat === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onTargetFormatChange(opt.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-red-600 text-white border border-red-400/40'
+                      : 'well-3d text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {!isProcessing ? (
+            <button
+              type="button"
+              disabled={!canStart}
+              onClick={onStartBatch}
+              className="btn-3d-red py-2.5 px-5 rounded-xl text-xs sm:text-sm font-bold text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Start Extraction ({files.length})</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onStopBatch}
+              className="btn-3d-dark py-2.5 px-5 rounded-xl text-xs sm:text-sm font-bold text-red-300 border-red-600/50 inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+              <span>Stop</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

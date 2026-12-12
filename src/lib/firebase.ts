@@ -1,0 +1,217 @@
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut,
+  onAuthStateChanged,
+  type User,
+} from 'firebase/auth';
+import {
+  getFirestore,
+  doc,
+  getDoc,
+  getDocFromServer,
+  setDoc,
+  addDoc,
+  deleteDoc,
+  collection,
+  query,
+  where,
+  orderBy,
+  limit,
+  getDocs,
+  serverTimestamp,
+  type Timestamp,
+} from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
+
+const app = initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
+
+const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export async function testConnection(): Promise<void> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+
+testConnection();
+
+export async function signInWithGoogle(): Promise<User> {
+  const result = await signInWithPopup(auth, googleProvider);
+  await syncUserProfile(result.user);
+  return result.user;
+}
+
+export async function signOutUser(): Promise<void> {
+  await signOut(auth);
+}
+
+export { onAuthStateChanged, type User };
+
+export async function syncUserProfile(user: User): Promise<void> {
+  if (!user.uid || !user.email) return;
+  const userRef = doc(db, 'users', user.uid);
+  const path = `users/${user.uid}`;
+
+  try {
+    const snap = await getDoc(userRef);
+    const displayName = (user.displayName || user.email.split('@')[0] || 'Creator').slice(0, 120);
+    const email = user.email.slice(0, 254);
+    const photoURL = (user.photoURL || '').slice(0, 500);
+
+    if (!snap.exists()) {
+      await setDoc(userRef, {
+        uid: user.uid,
+        email,
+        displayName,
+        ...(photoURL ? { photoURL } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(
+        userRef,
+        {
+          email,
+          displayName,
+          ...(photoURL ? { photoURL } : {}),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export type TargetFormat = 'original' | 'eps' | 'ai' | 'svg' | 'pdf';
+
+export interface BatchRecord {
+  id: string;
+  ownerId: string;
+  folderName: string;
+  totalImages: number;
+  successCount: number;
+  targetFormat: TargetFormat;
+  platforms: string[];
+  durationSeconds: number;
+  createdAt?: Timestamp | null;
+}
+
+export async function recordExportBatch(params: {
+  uid: string;
+  folderName: string;
+  totalImages: number;
+  successCount: number;
+  targetFormat: TargetFormat;
+  platforms: string[];
+  durationSeconds: number;
+}): Promise<string> {
+  const path = `users/${params.uid}/batches`;
+  try {
+    await syncUserProfile(auth.currentUser!);
+    const docRef = await addDoc(collection(db, path), {
+      ownerId: params.uid,
+      folderName: (params.folderName || 'Selected Folder').slice(0, 200),
+      totalImages: Math.max(1, Math.min(10000, Math.round(params.totalImages))),
+      successCount: Math.max(0, Math.min(Math.round(params.totalImages), Math.round(params.successCount))),
+      targetFormat: params.targetFormat,
+      platforms: params.platforms.slice(0, 10).map((p) => String(p).slice(0, 60)),
+      durationSeconds: Math.max(0, Math.min(86400, Number(params.durationSeconds.toFixed(1)))),
+      createdAt: serverTimestamp(),
+    });
+    return docRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchRecentBatches(uid: string): Promise<BatchRecord[]> {
+  const path = `users/${uid}/batches`;
+  try {
+    const q = query(
+      collection(db, path),
+      where('ownerId', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(10)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<BatchRecord, 'id'>),
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteBatchRecord(uid: string, batchId: string): Promise<void> {
+  const path = `users/${uid}/batches/${batchId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'batches', batchId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
