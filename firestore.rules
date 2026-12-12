@@ -89,6 +89,68 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidApiKey(data, userId, keyId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerId',
+        'providerId',
+        'modelId',
+        'label',
+        'apiKey',
+        'enabled',
+        'createdAt',
+        'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'providerId',
+          'modelId',
+          'label',
+          'apiKey',
+          'customBaseUrl',
+          'customModelName',
+          'enabled',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string
+        && data.id == keyId
+        && isValidId(data.id)
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.providerId in [
+          'gemini',
+          'groq',
+          'openrouter',
+          'mistral',
+          'github',
+          'sambanova',
+          'nvidia',
+          'together',
+          'huggingface',
+          'fireworks',
+          'openai',
+          'custom'
+        ]
+        && data.modelId is string
+        && data.modelId.size() >= 1
+        && data.modelId.size() <= 160
+        && data.label is string
+        && data.label.size() >= 1
+        && data.label.size() <= 160
+        && data.apiKey is string
+        && data.apiKey.size() >= 1
+        && data.apiKey.size() <= 1000
+        && (!('customBaseUrl' in data) || (data.customBaseUrl is string && data.customBaseUrl.size() <= 500))
+        && (!('customModelName' in data) || (data.customModelName is string && data.customModelName.size() <= 200))
+        && data.enabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
@@ -123,6 +185,48 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isValidId(userId)
           && isValidId(batchId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      match /apiKeys/{keyId} {
+        allow get: if isValidId(userId)
+          && isValidId(keyId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isValidId(userId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(keyId)
+          && isOwner(userId)
+          && isValidApiKey(incoming(), userId, keyId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(keyId)
+          && isOwner(userId)
+          && isValidApiKey(incoming(), userId, keyId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'apiKey',
+              'label',
+              'modelId',
+              'providerId',
+              'customBaseUrl',
+              'customModelName',
+              'enabled',
+              'updatedAt'
+            ])
+          );
+        allow delete: if isValidId(userId)
+          && isValidId(keyId)
           && isOwner(userId)
           && existing().ownerId == request.auth.uid;
       }

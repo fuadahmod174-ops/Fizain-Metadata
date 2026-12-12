@@ -9,6 +9,9 @@ import {
   Clock,
   Power,
   Loader2,
+  Pencil,
+  Check,
+  X,
 } from 'lucide-react';
 import { AI_MODELS, getModelDef, type ConnectedKey } from '../data/models';
 
@@ -22,6 +25,7 @@ interface ModelPoolSectionProps {
   onAddKey: (key: ConnectedKey) => void;
   onRemoveKey: (id: string) => void;
   onToggleKey: (id: string) => void;
+  onUpdateKey: (id: string, newApiKey: string) => void;
 }
 
 export function ModelPoolSection({
@@ -34,15 +38,66 @@ export function ModelPoolSection({
   onAddKey,
   onRemoveKey,
   onToggleKey,
+  onUpdateKey,
 }: ModelPoolSectionProps) {
   const [selectedModelId, setSelectedModelId] = useState<string>(AI_MODELS[0].id);
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [customBaseUrl, setCustomBaseUrl] = useState('');
   const [customModelName, setCustomModelName] = useState('');
   const [testing, setTesting] = useState(false);
+  const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
+  const [editingKeyValue, setEditingKeyValue] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const selectedModel = getModelDef(selectedModelId);
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingKeyId) return;
+    const target = connectedKeys.find((k) => k.id === editingKeyId);
+    const trimmed = editingKeyValue.trim();
+    if (!target || !trimmed) {
+      setFeedback({ type: 'err', text: 'Paste a new API key first.' });
+      return;
+    }
+
+    setSavingEdit(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/test-key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: target.providerId,
+          modelId: target.modelId,
+          apiKey: trimmed,
+          customBaseUrl: target.customBaseUrl || '',
+          customModelName: target.customModelName || '',
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setFeedback({
+          type: 'err',
+          text: data.error || `Connection failed (${res.status}). Check your new API key.`,
+        });
+        return;
+      }
+
+      onUpdateKey(target.id, trimmed);
+      setEditingKeyId(null);
+      setEditingKeyValue('');
+      setFeedback({ type: 'ok', text: `Updated key for ${target.label}.` });
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Network error testing new key.',
+      });
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -277,6 +332,18 @@ export function ModelPoolSection({
               </span>
               <button
                 type="button"
+                onClick={() => {
+                  setEditingKeyId(k.id);
+                  setEditingKeyValue('');
+                  setFeedback(null);
+                }}
+                title="Change API key"
+                className="p-1 rounded text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
                 onClick={() => onToggleKey(k.id)}
                 title={k.enabled ? 'Disable' : 'Enable'}
                 className="p-1 rounded text-zinc-400 hover:text-white cursor-pointer"
@@ -285,7 +352,13 @@ export function ModelPoolSection({
               </button>
               <button
                 type="button"
-                onClick={() => onRemoveKey(k.id)}
+                onClick={() => {
+                  if (editingKeyId === k.id) {
+                    setEditingKeyId(null);
+                    setEditingKeyValue('');
+                  }
+                  onRemoveKey(k.id);
+                }}
                 title="Remove"
                 className="p-1 rounded text-zinc-400 hover:text-red-400 cursor-pointer"
               >
@@ -294,6 +367,46 @@ export function ModelPoolSection({
             </div>
           ))}
         </div>
+      )}
+
+      {editingKeyId && (
+        <form
+          onSubmit={handleSaveEdit}
+          className="mt-2.5 flex flex-wrap sm:flex-nowrap items-center gap-2 well-3d rounded-lg p-2 border border-red-500/30"
+        >
+          <span className="text-[11px] text-zinc-300 shrink-0 truncate max-w-[180px]">
+            Replace key: {connectedKeys.find((k) => k.id === editingKeyId)?.label}
+          </span>
+          <input
+            type="password"
+            value={editingKeyValue}
+            onChange={(e) => setEditingKeyValue(e.target.value)}
+            placeholder="Paste replacement API key..."
+            autoComplete="off"
+            className="flex-1 min-w-[180px] bg-black/50 border border-white/10 rounded px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-red-500/70"
+          />
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="submit"
+              disabled={savingEdit}
+              className="btn-3d-red px-2.5 py-1.5 rounded text-[11px] font-semibold text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+            >
+              {savingEdit ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+              <span>{savingEdit ? 'Saving' : 'Save'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingKeyId(null);
+                setEditingKeyValue('');
+              }}
+              className="btn-3d-dark p-1.5 rounded text-zinc-400 hover:text-white cursor-pointer"
+              title="Cancel"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        </form>
       )}
     </section>
   );

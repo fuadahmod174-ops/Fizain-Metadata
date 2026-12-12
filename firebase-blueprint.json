@@ -98,6 +98,98 @@
         "durationSeconds",
         "createdAt"
       ]
+    },
+    "UserApiKey": {
+      "title": "UserApiKey",
+      "description": "Saved AI provider API key configuration owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Key entry ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "providerId": {
+          "type": "string",
+          "enum": [
+            "gemini",
+            "groq",
+            "openrouter",
+            "mistral",
+            "github",
+            "sambanova",
+            "nvidia",
+            "together",
+            "huggingface",
+            "fireworks",
+            "openai",
+            "custom"
+          ],
+          "description": "AI provider identifier."
+        },
+        "modelId": {
+          "type": "string",
+          "description": "Selected model identifier.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "label": {
+          "type": "string",
+          "description": "Display label for the connected route.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "apiKey": {
+          "type": "string",
+          "description": "User's saved AI provider API key.",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "customBaseUrl": {
+          "type": "string",
+          "description": "Optional custom OpenAI-compatible base URL.",
+          "maxLength": 500
+        },
+        "customModelName": {
+          "type": "string",
+          "description": "Optional custom model name.",
+          "maxLength": 200
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this key is enabled for batch processing."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "providerId",
+        "modelId",
+        "label",
+        "apiKey",
+        "enabled",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -108,6 +200,10 @@
     "/users/{userId}/batches/{batchId}": {
       "schema": { "$ref": "#/entities/ExportBatch" },
       "description": "User's CSV export batch history summaries."
+    },
+    "/users/{userId}/apiKeys/{keyId}": {
+      "schema": { "$ref": "#/entities/UserApiKey" },
+      "description": "User's saved AI provider API keys isolated strictly to the authenticated owner."
     }
   }
 }

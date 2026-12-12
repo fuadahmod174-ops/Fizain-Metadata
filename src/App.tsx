@@ -8,11 +8,15 @@ import {
   recordExportBatch,
   fetchRecentBatches,
   deleteBatchRecord,
+  fetchUserApiKeys,
+  saveUserApiKey,
+  updateUserApiKey,
+  deleteUserApiKey,
   type User,
   type BatchRecord,
   type TargetFormat,
 } from './lib/firebase';
-import type { ConnectedKey } from './data/models';
+import type { ConnectedKey, ProviderId } from './data/models';
 import {
   downloadSelectedPlatformCsvs,
   type ExtractedMetadataItem,
@@ -73,57 +77,109 @@ function WorkspaceApp() {
       .catch(() => setHasServerGeminiKey(false));
   }, []);
 
+  const persistLocalKeys = useCallback(
+    (uid: string | undefined, next: ConnectedKey[]) => {
+      if (!uid) return;
+      try {
+        localStorage.setItem(`${KEYS_STORAGE_PREFIX}${uid}`, JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
       if (currentUser) {
         setShowLoginModal(false);
+
+        // Load cached keys immediately for fast UI, then sync & restore from Google account Firestore
+        let localCached: ConnectedKey[] = [];
+        try {
+          const raw =
+            localStorage.getItem(`${KEYS_STORAGE_PREFIX}${currentUser.uid}`) ||
+            localStorage.getItem(`${LEGACY_KEYS_STORAGE_PREFIX}${currentUser.uid}`);
+          if (raw) {
+            const parsed = JSON.parse(raw) as ConnectedKey[];
+            if (Array.isArray(parsed)) {
+              localCached = parsed.filter((k) => k && typeof k.apiKey === 'string' && k.apiKey.trim());
+            }
+          }
+        } catch {
+          localCached = [];
+        }
+
+        if (localCached.length > 0) {
+          setConnectedKeys(localCached);
+        }
+
         try {
           await syncUserProfile(currentUser);
-          const history = await fetchRecentBatches(currentUser.uid);
+          const [cloudRecords, history] = await Promise.all([
+            fetchUserApiKeys(currentUser.uid),
+            fetchRecentBatches(currentUser.uid),
+          ]);
           setRecentBatches(history);
+
+          const cloudKeys: ConnectedKey[] = cloudRecords.map((rec) => ({
+            id: rec.id,
+            providerId: rec.providerId as ProviderId,
+            modelId: rec.modelId,
+            label: rec.label,
+            apiKey: rec.apiKey,
+            customBaseUrl: rec.customBaseUrl,
+            customModelName: rec.customModelName,
+            enabled: rec.enabled,
+            status: 'ready',
+            requestsSucceeded: 0,
+          }));
+
+          // Migrate any local-only keys into Firestore so they stay saved on the user's Google account
+          const cloudIds = new Set(cloudKeys.map((k) => k.id));
+          const cloudFingerprints = new Set(
+            cloudKeys.map((k) => `${k.providerId}|${k.modelId}|${k.apiKey}`)
+          );
+
+          const localOnly = localCached.filter(
+            (lk) =>
+              !cloudIds.has(lk.id) &&
+              !cloudFingerprints.has(`${lk.providerId}|${lk.modelId}|${lk.apiKey}`)
+          );
+
+          for (const item of localOnly) {
+            try {
+              const savedId = await saveUserApiKey(currentUser.uid, item);
+              cloudKeys.push({
+                ...item,
+                id: savedId,
+                status: 'ready',
+              });
+            } catch (syncErr) {
+              console.error('Failed to migrate local key to Firestore:', syncErr);
+            }
+          }
+
+          setConnectedKeys(cloudKeys);
+          persistLocalKeys(currentUser.uid, cloudKeys);
         } catch (err) {
           console.error(err);
         }
       } else {
+        setConnectedKeys([]);
         setRecentBatches([]);
       }
     });
     return unsub;
-  }, []);
-
-  useEffect(() => {
-    if (!user?.uid) {
-      setConnectedKeys([]);
-      return;
-    }
-    try {
-      const raw =
-        localStorage.getItem(`${KEYS_STORAGE_PREFIX}${user.uid}`) ||
-        localStorage.getItem(`${LEGACY_KEYS_STORAGE_PREFIX}${user.uid}`);
-      if (raw) {
-        const parsed = JSON.parse(raw) as ConnectedKey[];
-        if (Array.isArray(parsed)) {
-          setConnectedKeys(parsed);
-        }
-      }
-    } catch {
-      setConnectedKeys([]);
-    }
-  }, [user?.uid]);
+  }, [persistLocalKeys]);
 
   const persistKeys = useCallback(
     (next: ConnectedKey[]) => {
       setConnectedKeys(next);
-      if (user?.uid) {
-        try {
-          localStorage.setItem(`${KEYS_STORAGE_PREFIX}${user.uid}`, JSON.stringify(next));
-        } catch {
-          // ignore storage quota
-        }
-      }
+      persistLocalKeys(user?.uid, next);
     },
-    [user?.uid]
+    [persistLocalKeys, user?.uid]
   );
 
   const showToast = useCallback((msg: string) => {
@@ -188,17 +244,55 @@ function WorkspaceApp() {
   }, []);
 
   const handleAddKey = (key: ConnectedKey) => {
-    persistKeys([key, ...connectedKeys]);
+    const next = [key, ...connectedKeys];
+    persistKeys(next);
+    if (user?.uid) {
+      saveUserApiKey(user.uid, key).catch((err) => {
+        console.error(err);
+        showToast('Key added locally, but could not sync to your Google account.');
+      });
+    }
   };
 
   const handleRemoveKey = (id: string) => {
     persistKeys(connectedKeys.filter((k) => k.id !== id));
+    if (user?.uid) {
+      deleteUserApiKey(user.uid, id).catch((err) => console.error(err));
+    }
   };
 
   const handleToggleKey = (id: string) => {
+    const target = connectedKeys.find((k) => k.id === id);
+    const nextEnabled = target ? !target.enabled : true;
     persistKeys(
-      connectedKeys.map((k) => (k.id === id ? { ...k, enabled: !k.enabled, status: 'ready' } : k))
+      connectedKeys.map((k) => (k.id === id ? { ...k, enabled: nextEnabled, status: 'ready' } : k))
     );
+    if (user?.uid) {
+      updateUserApiKey(user.uid, id, { enabled: nextEnabled }).catch((err) => console.error(err));
+    }
+  };
+
+  const handleUpdateKey = (id: string, newApiKey: string) => {
+    persistKeys(
+      connectedKeys.map((k) =>
+        k.id === id
+          ? {
+              ...k,
+              apiKey: newApiKey,
+              enabled: true,
+              status: 'ready',
+              cooldownUntil: 0,
+              lastError: undefined,
+            }
+          : k
+      )
+    );
+    if (user?.uid) {
+      updateUserApiKey(user.uid, id, { apiKey: newApiKey, enabled: true }).catch((err) => {
+        console.error(err);
+        showToast('Updated locally, but could not sync new key to your Google account.');
+      });
+    }
   };
 
   const handleFilesSelected = (picked: DetectedImageFile[], name: string) => {
@@ -480,6 +574,7 @@ function WorkspaceApp() {
           onAddKey={handleAddKey}
           onRemoveKey={handleRemoveKey}
           onToggleKey={handleToggleKey}
+          onUpdateKey={handleUpdateKey}
         />
 
         <FolderExportSection

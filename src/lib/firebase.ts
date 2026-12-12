@@ -14,6 +14,7 @@ import {
   getDocFromServer,
   setDoc,
   addDoc,
+  updateDoc,
   deleteDoc,
   collection,
   query,
@@ -220,6 +221,117 @@ export async function deleteBatchRecord(uid: string, batchId: string): Promise<v
   const path = `users/${uid}/batches/${batchId}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'batches', batchId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface SavedApiKeyRecord {
+  id: string;
+  ownerId: string;
+  providerId: string;
+  modelId: string;
+  label: string;
+  apiKey: string;
+  customBaseUrl?: string;
+  customModelName?: string;
+  enabled: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+function sanitizeKeyDocId(rawId: string): string {
+  const clean = rawId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  return clean || `key-${Date.now()}`;
+}
+
+export async function fetchUserApiKeys(uid: string): Promise<SavedApiKeyRecord[]> {
+  const path = `users/${uid}/apiKeys`;
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => ({
+      ...(d.data() as SavedApiKeyRecord),
+      id: d.id,
+    }));
+    items.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+    return items;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveUserApiKey(
+  uid: string,
+  key: {
+    id: string;
+    providerId: string;
+    modelId: string;
+    label: string;
+    apiKey: string;
+    customBaseUrl?: string;
+    customModelName?: string;
+    enabled: boolean;
+  }
+): Promise<string> {
+  const cleanId = sanitizeKeyDocId(key.id);
+  const path = `users/${uid}/apiKeys/${cleanId}`;
+  try {
+    if (auth.currentUser) {
+      await syncUserProfile(auth.currentUser);
+    }
+    const payload: Record<string, unknown> = {
+      id: cleanId,
+      ownerId: uid,
+      providerId: key.providerId,
+      modelId: key.modelId.slice(0, 160),
+      label: key.label.slice(0, 160),
+      apiKey: key.apiKey.slice(0, 1000),
+      enabled: Boolean(key.enabled),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (key.customBaseUrl && key.customBaseUrl.trim()) {
+      payload.customBaseUrl = key.customBaseUrl.trim().slice(0, 500);
+    }
+    if (key.customModelName && key.customModelName.trim()) {
+      payload.customModelName = key.customModelName.trim().slice(0, 200);
+    }
+    await setDoc(doc(db, 'users', uid, 'apiKeys', cleanId), payload);
+    return cleanId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateUserApiKey(
+  uid: string,
+  keyId: string,
+  patch: { enabled?: boolean; apiKey?: string }
+): Promise<void> {
+  const cleanId = sanitizeKeyDocId(keyId);
+  const path = `users/${uid}/apiKeys/${cleanId}`;
+  try {
+    const updatePayload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof patch.enabled === 'boolean') {
+      updatePayload.enabled = patch.enabled;
+    }
+    if (typeof patch.apiKey === 'string' && patch.apiKey.trim()) {
+      updatePayload.apiKey = patch.apiKey.trim().slice(0, 1000);
+    }
+    await updateDoc(doc(db, 'users', uid, 'apiKeys', cleanId), updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteUserApiKey(uid: string, keyId: string): Promise<void> {
+  const cleanId = sanitizeKeyDocId(keyId);
+  const path = `users/${uid}/apiKeys/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'apiKeys', cleanId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
