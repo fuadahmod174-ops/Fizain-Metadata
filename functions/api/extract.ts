@@ -1,0 +1,380 @@
+interface CfContext {
+  request: Request;
+  env: Record<string, string | undefined>;
+}
+
+const PROVIDER_ENDPOINTS: Record<string, string> = {
+  groq: 'https://api.groq.com/openai/v1/chat/completions',
+  openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+  mistral: 'https://api.mistral.ai/v1/chat/completions',
+  github: 'https://models.inference.ai.azure.com/chat/completions',
+  sambanova: 'https://api.sambanova.ai/v1/chat/completions',
+  nvidia: 'https://integrate.api.nvidia.com/v1/chat/completions',
+  together: 'https://api.together.xyz/v1/chat/completions',
+  huggingface: 'https://router.huggingface.co/v1/chat/completions',
+  fireworks: 'https://api.fireworks.ai/inference/v1/chat/completions',
+  openai: 'https://api.openai.com/v1/chat/completions',
+};
+
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+];
+
+const SYSTEM_PROMPT = `You are an expert microstock SEO metadata specialist for Adobe Stock, Shutterstock, iStock, and Freepik.
+Analyze the provided image and return strictly valid JSON with:
+- "title": Clear, descriptive commercial stock title (50 to 150 characters, no special quotes or brand names).
+- "description": Detailed, natural commercial description (1 to 2 sentences, 90 to 200 characters).
+- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock keywords ordered by importance (no duplicates, no hashtags).
+- "contentType": Exactly one of "Photo", "Illustration", "Vector", or "3D Render".
+- "category": Best matching stock category from ["Abstract", "Animals", "Architecture", "Business", "Education", "Food & Drink", "Health", "Holidays", "Industrial", "Lifestyle", "Nature", "People", "Science", "Sports", "Technology", "Transport", "Travel", "Backgrounds"].
+
+Return ONLY raw JSON without markdown fences.`;
+
+interface ExtractedPayload {
+  title: string;
+  description: string;
+  tags: string[];
+  contentType: 'Photo' | 'Illustration' | 'Vector' | '3D Render';
+  category: string;
+}
+
+function normalizeMetadata(raw: unknown, isVectorTarget: boolean): ExtractedPayload {
+  const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+
+  const rawTitle = typeof obj.title === 'string' ? obj.title.trim() : '';
+  const rawDesc = typeof obj.description === 'string' ? obj.description.trim() : '';
+  let rawTags: string[] = [];
+
+  if (Array.isArray(obj.tags)) {
+    rawTags = obj.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean);
+  } else if (typeof obj.tags === 'string') {
+    rawTags = obj.tags
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+  }
+
+  const dedupedTags = Array.from(
+    new Set(
+      rawTags
+        .map((t) => t.replace(/^#+/, '').replace(/["'\n\r]/g, '').trim())
+        .filter((t) => t.length >= 2 && t.length <= 40)
+    )
+  ).slice(0, 48);
+
+  const validTypes = ['Photo', 'Illustration', 'Vector', '3D Render'] as const;
+  let contentType: ExtractedPayload['contentType'] = 'Photo';
+  if (typeof obj.contentType === 'string') {
+    const found = validTypes.find(
+      (v) => v.toLowerCase() === obj.contentType?.toString().toLowerCase()
+    );
+    if (found) contentType = found;
+  }
+  if (isVectorTarget && contentType === 'Photo') {
+    contentType = 'Vector';
+  }
+
+  const title = rawTitle.replace(/[\r\n]+/g, ' ').slice(0, 200);
+  const description = (rawDesc || rawTitle).replace(/[\r\n]+/g, ' ').slice(0, 300);
+  const category =
+    typeof obj.category === 'string' && obj.category.trim() ? obj.category.trim() : 'Backgrounds';
+
+  if (!title || dedupedTags.length < 3) {
+    throw new Error('Incomplete metadata returned by model');
+  }
+
+  return {
+    title,
+    description,
+    tags: dedupedTags,
+    contentType,
+    category,
+  };
+}
+
+function extractJsonFromText(text: string): unknown {
+  const cleaned = text.trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced && fenced[1]) {
+      return JSON.parse(fenced[1].trim());
+    }
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error('Model response did not contain valid JSON');
+  }
+}
+
+export const onRequestPost = async (context: CfContext): Promise<Response> => {
+  try {
+    const body = (await context.request.json().catch(() => ({}))) as {
+      providerId?: string;
+      modelId?: string;
+      apiKey?: string;
+      customBaseUrl?: string;
+      customModelName?: string;
+      imageBase64?: string;
+      mimeType?: string;
+      filename?: string;
+      targetFormat?: string;
+    };
+
+    const {
+      providerId,
+      modelId,
+      apiKey,
+      customBaseUrl,
+      customModelName,
+      imageBase64,
+      mimeType,
+      filename,
+      targetFormat,
+    } = body;
+
+    if (!imageBase64 || typeof imageBase64 !== 'string') {
+      return Response.json({ error: 'Missing image payload', retryable: false }, { status: 400 });
+    }
+
+    const isVectorTarget = ['eps', 'ai', 'svg', 'pdf'].includes(String(targetFormat || 'original'));
+    const safeMime =
+      typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
+    const userPrompt = `File: "${String(filename || 'image.jpg')}". ${
+      isVectorTarget
+        ? 'The contributor is exporting this asset as a vector file (EPS/AI/SVG). Include vector/illustration keywords where accurate.'
+        : ''
+    } Extract commercial stock title, description, 35+ tags, contentType, and category as JSON.`;
+
+    if (providerId === 'gemini') {
+      const effectiveKey =
+        typeof apiKey === 'string' && apiKey.trim().length > 0
+          ? apiKey.trim()
+          : context.env?.GEMINI_API_KEY?.trim() || '';
+
+      if (!effectiveKey) {
+        return Response.json(
+          { error: 'No Gemini API key provided', retryable: false },
+          { status: 400 }
+        );
+      }
+
+      const preferred =
+        modelId === 'gemini-4-hydrogen' || modelId === 'gemini-3.5-flash-lite'
+          ? modelId
+          : 'gemini-3.5-flash-lite';
+      const candidates = Array.from(new Set([preferred, ...GEMINI_FALLBACK_MODELS]));
+
+      let lastStatus = 500;
+      let lastError = 'Gemini API request failed';
+
+      for (const candidateModel of candidates) {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          candidateModel
+        )}:generateContent?key=${encodeURIComponent(effectiveKey)}`;
+
+        const upstream = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+            contents: [
+              {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: safeMime,
+                      data: imageBase64,
+                    },
+                  },
+                  { text: userPrompt },
+                ],
+              },
+            ],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: 'OBJECT',
+                properties: {
+                  title: { type: 'STRING' },
+                  description: { type: 'STRING' },
+                  tags: { type: 'ARRAY', items: { type: 'STRING' } },
+                  contentType: { type: 'STRING' },
+                  category: { type: 'STRING' },
+                },
+                required: ['title', 'description', 'tags', 'contentType', 'category'],
+              },
+            },
+          }),
+        });
+
+        if (upstream.ok) {
+          const data = (await upstream.json()) as {
+            candidates?: Array<{
+              content?: { parts?: Array<{ text?: string }> };
+            }>;
+          };
+          const text = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+          const parsed = extractJsonFromText(text);
+          const normalized = normalizeMetadata(parsed, isVectorTarget);
+          return Response.json({ metadata: normalized, modelUsed: candidateModel });
+        }
+
+        lastStatus = upstream.status;
+        const errBody = (await upstream.json().catch(() => ({}))) as {
+          error?: { message?: string };
+        };
+        lastError = errBody?.error?.message || upstream.statusText || `HTTP ${upstream.status}`;
+
+        if (upstream.status !== 404) {
+          break;
+        }
+      }
+
+      const rateLimited = lastStatus === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(lastError);
+      const authError =
+        lastStatus === 401 ||
+        lastStatus === 403 ||
+        /API_KEY_INVALID|PERMISSION_DENIED/i.test(lastError);
+
+      return Response.json(
+        {
+          error: lastError.slice(0, 240),
+          retryable: !authError,
+          rateLimited,
+          authError,
+        },
+        { status: lastStatus }
+      );
+    }
+
+    // OpenAI-compatible vision providers
+    const trimmedKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+    if (!trimmedKey) {
+      return Response.json(
+        { error: `Missing API key for ${providerId}`, retryable: false },
+        { status: 400 }
+      );
+    }
+
+    let endpoint = PROVIDER_ENDPOINTS[String(providerId)];
+    if (providerId === 'custom') {
+      if (!customBaseUrl || typeof customBaseUrl !== 'string') {
+        return Response.json(
+          { error: 'Custom endpoint URL is required', retryable: false },
+          { status: 400 }
+        );
+      }
+      const cleanBase = customBaseUrl.trim().replace(/\/+$/, '');
+      endpoint = cleanBase.endsWith('/chat/completions')
+        ? cleanBase
+        : `${cleanBase}/chat/completions`;
+    }
+
+    if (!endpoint) {
+      return Response.json(
+        { error: `Unsupported provider: ${providerId}`, retryable: false },
+        { status: 400 }
+      );
+    }
+
+    let resolvedModelName = String(modelId || '');
+    if (providerId === 'openai' && modelId === 'openai-gpt-4o-mini') {
+      resolvedModelName = 'gpt-4o-mini';
+    } else if (providerId === 'custom' && customModelName) {
+      resolvedModelName = String(customModelName).trim();
+    }
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${trimmedKey}`,
+    };
+
+    if (providerId === 'openrouter') {
+      headers['HTTP-Referer'] = 'https://fizainmetadata.pages.dev';
+      headers['X-Title'] = 'Fizain Metadata';
+    }
+
+    const upstreamRes = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: resolvedModelName,
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: userPrompt },
+              {
+                type: 'image_url',
+                image_url: {
+                  url: `data:${safeMime};base64,${imageBase64}`,
+                },
+              },
+            ],
+          },
+        ],
+        max_tokens: 700,
+        temperature: 0.2,
+      }),
+    });
+
+    if (!upstreamRes.ok) {
+      const errText = await upstreamRes.text().catch(() => '');
+      const status = upstreamRes.status;
+      const isQuotaOrRate =
+        status === 429 || status === 402 || /quota|rate|limit|exhausted|credit/i.test(errText);
+      const isAuthErr = status === 401 || status === 403;
+      return Response.json(
+        {
+          error: `Provider ${providerId} (${status}): ${
+            errText.slice(0, 180) || upstreamRes.statusText
+          }`,
+          retryable: status >= 500 || status === 429 || status === 408,
+          rateLimited: isQuotaOrRate,
+          authError: isAuthErr,
+        },
+        { status }
+      );
+    }
+
+    const data = (await upstreamRes.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const content = data?.choices?.[0]?.message?.content ?? '';
+    if (!content) {
+      return Response.json(
+        { error: 'Empty response from AI provider', retryable: true },
+        { status: 502 }
+      );
+    }
+
+    const parsed = extractJsonFromText(content);
+    const normalized = normalizeMetadata(parsed, isVectorTarget);
+    return Response.json({ metadata: normalized, modelUsed: resolvedModelName });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    const statusMatch = message.match(/\b(400|401|402|403|404|429|500|502|503)\b/);
+    const statusCode = statusMatch ? Number(statusMatch[1]) : 500;
+    const rateLimited = statusCode === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(message);
+    const authError =
+      statusCode === 401 || statusCode === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(message);
+
+    return Response.json(
+      {
+        error: message.slice(0, 240),
+        retryable: !authError,
+        rateLimited,
+        authError,
+      },
+      { status: statusCode >= 400 && statusCode < 600 ? statusCode : 500 }
+    );
+  }
+};

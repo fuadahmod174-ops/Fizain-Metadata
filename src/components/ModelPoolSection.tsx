@@ -78,9 +78,13 @@ export function ModelPoolSection({
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
 
       if (!res.ok || !data.ok) {
+        const fallbackMsg =
+          res.status === 404
+            ? 'API backend route (/api/test-key) not found. Make sure the functions/ folder is deployed to Cloudflare Pages.'
+            : `Connection failed (${res.status}). Check your API key.`;
         setFeedback({
           type: 'err',
-          text: data.error || 'Connection failed. Check your API key.',
+          text: data.error || fallbackMsg,
         });
         setTesting(false);
         return;
