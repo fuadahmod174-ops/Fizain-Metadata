@@ -13,9 +13,11 @@ import {
 import { AI_MODELS, getModelDef, type ConnectedKey } from '../data/models';
 
 interface ModelPoolSectionProps {
+  isSignedIn: boolean;
   connectedKeys: ConnectedKey[];
   hasServerGeminiKey: boolean;
   useServerFallback: boolean;
+  onRequireAuth: () => void;
   onToggleServerFallback: (val: boolean) => void;
   onAddKey: (key: ConnectedKey) => void;
   onRemoveKey: (id: string) => void;
@@ -23,9 +25,11 @@ interface ModelPoolSectionProps {
 }
 
 export function ModelPoolSection({
+  isSignedIn,
   connectedKeys,
   hasServerGeminiKey,
   useServerFallback,
+  onRequireAuth,
   onToggleServerFallback,
   onAddKey,
   onRemoveKey,
@@ -42,6 +46,10 @@ export function ModelPoolSection({
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isSignedIn) {
+      onRequireAuth();
+      return;
+    }
     const trimmed = apiKeyInput.trim();
     if (!trimmed) {
       setFeedback({ type: 'err', text: 'Paste an API key first.' });
@@ -119,7 +127,13 @@ export function ModelPoolSection({
             <input
               type="checkbox"
               checked={useServerFallback}
-              onChange={(e) => onToggleServerFallback(e.target.checked)}
+              onChange={(e) => {
+                if (!isSignedIn) {
+                  onRequireAuth();
+                  return;
+                }
+                onToggleServerFallback(e.target.checked);
+              }}
               className="accent-red-600 w-3.5 h-3.5 rounded cursor-pointer"
             />
             <span>Built-in Gemini Fallback</span>

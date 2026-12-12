@@ -31,8 +31,8 @@ const LEGACY_KEYS_STORAGE_PREFIX = 'crimsonstock_keys_v1_';
 const AUTO_CLEAR_SECONDS = 60;
 
 function WorkspaceApp() {
-  const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [showLoginModal, setShowLoginModal] = useState(false);
 
   const [hasServerGeminiKey, setHasServerGeminiKey] = useState(false);
   const [useServerFallback, setUseServerFallback] = useState(true);
@@ -74,8 +74,8 @@ function WorkspaceApp() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
-      setAuthReady(true);
       if (currentUser) {
+        setShowLoginModal(false);
         try {
           await syncUserProfile(currentUser);
           const history = await fetchRecentBatches(currentUser.uid);
@@ -369,21 +369,13 @@ function WorkspaceApp() {
     setRecentBatches((prev) => prev.filter((b) => b.id !== batchId));
   };
 
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-obsidian-grid flex items-center justify-center">
-        <div className="w-8 h-8 rounded-full border-2 border-red-600 border-t-transparent animate-spin" />
-      </div>
-    );
-  }
-
-  if (!user) {
-    return <LoginGate />;
-  }
-
   return (
     <div className="min-h-screen bg-obsidian-grid flex flex-col">
-      {/* Compact 3-Zone Top Bar */}
+      {showLoginModal && !user && (
+        <LoginGate onClose={() => setShowLoginModal(false)} />
+      )}
+
+      {/* Compact Top Bar */}
       <header className="sticky top-0 z-30 backdrop-blur-md bg-[#08080a]/85 border-b border-white/8">
         <div className="max-w-5xl mx-auto px-4 py-2.5 flex items-center justify-between gap-6">
           <a
@@ -396,27 +388,29 @@ function WorkspaceApp() {
             <span>Fizain Metadata</span>
           </a>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <div className="hidden sm:flex items-center gap-2 text-xs text-zinc-300">
-              {user.photoURL && (
-                <img
-                  src={user.photoURL}
-                  alt={user.displayName || 'User avatar'}
-                  referrerPolicy="no-referrer"
-                  className="w-6 h-6 rounded-full border border-white/15 object-cover"
-                />
-              )}
-              <span className="truncate max-w-[120px]">{user.displayName || user.email}</span>
+          {user && (
+            <div className="flex items-center gap-2.5 shrink-0">
+              <div className="hidden sm:flex items-center gap-2 text-xs text-zinc-300">
+                {user.photoURL && (
+                  <img
+                    src={user.photoURL}
+                    alt={user.displayName || 'User avatar'}
+                    referrerPolicy="no-referrer"
+                    className="w-6 h-6 rounded-full border border-white/15 object-cover"
+                  />
+                )}
+                <span className="truncate max-w-[120px]">{user.displayName || user.email}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => signOutUser()}
+                className="btn-3d-dark px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <LogOut className="w-3 h-3 text-red-400" />
+                <span>Sign Out</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => signOutUser()}
-              className="btn-3d-dark px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <LogOut className="w-3 h-3 text-red-400" />
-              <span>Sign Out</span>
-            </button>
-          </div>
+          )}
         </div>
       </header>
 
@@ -432,9 +426,11 @@ function WorkspaceApp() {
         )}
 
         <ModelPoolSection
+          isSignedIn={Boolean(user)}
           connectedKeys={connectedKeys}
           hasServerGeminiKey={hasServerGeminiKey}
           useServerFallback={useServerFallback}
+          onRequireAuth={() => setShowLoginModal(true)}
           onToggleServerFallback={setUseServerFallback}
           onAddKey={handleAddKey}
           onRemoveKey={handleRemoveKey}
@@ -442,12 +438,14 @@ function WorkspaceApp() {
         />
 
         <FolderExportSection
+          isSignedIn={Boolean(user)}
           files={files}
           folderName={folderName}
           selectedPlatforms={selectedPlatforms}
           targetFormat={targetFormat}
           isProcessing={isProcessing}
           canStart={canStart}
+          onRequireAuth={() => setShowLoginModal(true)}
           onFilesSelected={handleFilesSelected}
           onClearFiles={() => {
             setFiles([]);

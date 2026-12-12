@@ -13,12 +13,14 @@ import {
 import type { TargetFormat } from '../lib/firebase';
 
 interface FolderExportSectionProps {
+  isSignedIn: boolean;
   files: DetectedImageFile[];
   folderName: string;
   selectedPlatforms: StockPlatformId[];
   targetFormat: TargetFormat;
   isProcessing: boolean;
   canStart: boolean;
+  onRequireAuth: () => void;
   onFilesSelected: (files: DetectedImageFile[], folderName: string) => void;
   onClearFiles: () => void;
   onTogglePlatform: (id: StockPlatformId) => void;
@@ -43,12 +45,14 @@ function formatBytes(bytes: number): string {
 }
 
 export function FolderExportSection({
+  isSignedIn,
   files,
   folderName,
   selectedPlatforms,
   targetFormat,
   isProcessing,
   canStart,
+  onRequireAuth,
   onFilesSelected,
   onClearFiles,
   onTogglePlatform,
@@ -97,10 +101,30 @@ export function FolderExportSection({
     e.preventDefault();
     setIsDragging(false);
     if (isProcessing) return;
+    if (!isSignedIn) {
+      onRequireAuth();
+      return;
+    }
     const { files: dropped, folderName: name } = await readDroppedItems(e.dataTransfer);
     if (dropped.length > 0) {
       onFilesSelected(dropped, name);
     }
+  };
+
+  const handleOpenFolder = () => {
+    if (!isSignedIn) {
+      onRequireAuth();
+      return;
+    }
+    folderInputRef.current?.click();
+  };
+
+  const handleOpenFiles = () => {
+    if (!isSignedIn) {
+      onRequireAuth();
+      return;
+    }
+    filesInputRef.current?.click();
   };
 
   const jpgCount = useMemo(
@@ -139,7 +163,7 @@ export function FolderExportSection({
                 <button
                   type="button"
                   disabled={isProcessing}
-                  onClick={() => folderInputRef.current?.click()}
+                  onClick={handleOpenFolder}
                   className="btn-3d-red px-3 py-1.5 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
@@ -148,7 +172,7 @@ export function FolderExportSection({
                 <button
                   type="button"
                   disabled={isProcessing}
-                  onClick={() => filesInputRef.current?.click()}
+                  onClick={handleOpenFiles}
                   className="btn-3d-dark px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   <Images className="w-3.5 h-3.5" />
@@ -170,7 +194,7 @@ export function FolderExportSection({
                   <button
                     type="button"
                     disabled={isProcessing}
-                    onClick={() => folderInputRef.current?.click()}
+                    onClick={handleOpenFolder}
                     className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     Change
