@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Layers, LogOut, CheckCircle2 } from 'lucide-react';
+import { Layers, LogIn, LogOut, CheckCircle2 } from 'lucide-react';
 import {
   auth,
   onAuthStateChanged,
+  signInWithGoogle,
   signOutUser,
   syncUserProfile,
   recordExportBatch,
@@ -186,6 +187,28 @@ function WorkspaceApp() {
     setToastMsg(msg);
     window.setTimeout(() => setToastMsg(null), 4500);
   }, []);
+
+  const isAuthOpeningRef = useRef(false);
+  const handleDirectGoogleLogin = useCallback(async () => {
+    if (user || isAuthOpeningRef.current) return;
+    isAuthOpeningRef.current = true;
+    try {
+      await signInWithGoogle();
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-blocked') {
+        setShowLoginModal(true);
+      } else if (
+        code !== 'auth/popup-closed-by-user' &&
+        code !== 'auth/cancelled-popup-request'
+      ) {
+        const msg = err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.';
+        showToast(msg);
+      }
+    } finally {
+      isAuthOpeningRef.current = false;
+    }
+  }, [user, showToast]);
 
   const cancelAutoClean = useCallback(() => {
     if (autoCleanTimerRef.current !== null) {
@@ -527,7 +550,7 @@ function WorkspaceApp() {
             <span>Fizain Metadata</span>
           </a>
 
-          {user && (
+          {user ? (
             <div className="flex items-center gap-2.5 shrink-0">
               <div className="hidden sm:flex items-center gap-2 text-xs text-zinc-300">
                 {user.photoURL && (
@@ -549,11 +572,32 @@ function WorkspaceApp() {
                 <span>Sign Out</span>
               </button>
             </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleDirectGoogleLogin()}
+              className="btn-3d-red px-3 py-1.5 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Log In</span>
+            </button>
           )}
         </div>
       </header>
 
-      <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-4 space-y-4">
+      <main
+        onClickCapture={
+          !user
+            ? (e) => {
+                if ((e.target as HTMLElement).closest('a')) return;
+                e.preventDefault();
+                e.stopPropagation();
+                void handleDirectGoogleLogin();
+              }
+            : undefined
+        }
+        className="flex-1 max-w-5xl w-full mx-auto px-4 py-4 space-y-4"
+      >
         <h1 className="sr-only">
           Fizain Metadata — Free AI Metadata Extractor and Stock CSV Generator
         </h1>
@@ -569,7 +613,7 @@ function WorkspaceApp() {
           connectedKeys={connectedKeys}
           hasServerGeminiKey={hasServerGeminiKey}
           useServerFallback={useServerFallback}
-          onRequireAuth={() => setShowLoginModal(true)}
+          onRequireAuth={() => void handleDirectGoogleLogin()}
           onToggleServerFallback={setUseServerFallback}
           onAddKey={handleAddKey}
           onRemoveKey={handleRemoveKey}
@@ -585,7 +629,7 @@ function WorkspaceApp() {
           targetFormat={targetFormat}
           isProcessing={isProcessing}
           canStart={canStart}
-          onRequireAuth={() => setShowLoginModal(true)}
+          onRequireAuth={() => void handleDirectGoogleLogin()}
           onFilesSelected={handleFilesSelected}
           onClearFiles={() => {
             setFiles([]);
