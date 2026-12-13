@@ -17,7 +17,7 @@ import {
   type BatchRecord,
   type TargetFormat,
 } from './lib/firebase';
-import type { ConnectedKey, ProviderId } from './data/models';
+import { FREE_PROVIDER_IDS, type ConnectedKey, type ProviderId } from './data/models';
 import {
   downloadSelectedPlatformCsvs,
   type ExtractedMetadataItem,
@@ -105,7 +105,13 @@ function WorkspaceApp() {
           if (raw) {
             const parsed = JSON.parse(raw) as ConnectedKey[];
             if (Array.isArray(parsed)) {
-              localCached = parsed.filter((k) => k && typeof k.apiKey === 'string' && k.apiKey.trim());
+              localCached = parsed.filter(
+                (k) =>
+                  k &&
+                  typeof k.apiKey === 'string' &&
+                  k.apiKey.trim() &&
+                  FREE_PROVIDER_IDS.has(k.providerId)
+              );
             }
           }
         } catch {
@@ -124,18 +130,20 @@ function WorkspaceApp() {
           ]);
           setRecentBatches(history);
 
-          const cloudKeys: ConnectedKey[] = cloudRecords.map((rec) => ({
-            id: rec.id,
-            providerId: rec.providerId as ProviderId,
-            modelId: rec.modelId,
-            label: rec.label,
-            apiKey: rec.apiKey,
-            customBaseUrl: rec.customBaseUrl,
-            customModelName: rec.customModelName,
-            enabled: rec.enabled,
-            status: 'ready',
-            requestsSucceeded: 0,
-          }));
+          const cloudKeys: ConnectedKey[] = cloudRecords
+            .filter((rec) => FREE_PROVIDER_IDS.has(rec.providerId))
+            .map((rec) => ({
+              id: rec.id,
+              providerId: rec.providerId as ProviderId,
+              modelId: rec.modelId,
+              label: rec.label,
+              apiKey: rec.apiKey,
+              customBaseUrl: rec.customBaseUrl,
+              customModelName: rec.customModelName,
+              enabled: rec.enabled,
+              status: 'ready',
+              requestsSucceeded: 0,
+            }));
 
           // Migrate any local-only keys into Firestore so they stay saved on the user's Google account
           const cloudIds = new Set(cloudKeys.map((k) => k.id));

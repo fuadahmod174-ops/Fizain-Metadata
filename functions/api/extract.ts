@@ -208,7 +208,9 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       }
 
       const preferred =
-        modelId === 'gemini-4-hydrogen' || modelId === 'gemini-3.5-flash-lite'
+        modelId === 'gemini-4-hydrogen' ||
+        modelId === 'gemini-3.5-flash-lite' ||
+        modelId === 'gemini-2.5-flash'
           ? modelId
           : 'gemini-3.5-flash-lite';
       const candidates = Array.from(new Set([preferred, ...GEMINI_FALLBACK_MODELS]));

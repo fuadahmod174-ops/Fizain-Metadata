@@ -3,14 +3,17 @@ export type ProviderId =
   | 'groq'
   | 'openrouter'
   | 'mistral'
-  | 'github'
-  | 'sambanova'
   | 'nvidia'
-  | 'together'
-  | 'huggingface'
-  | 'fireworks'
-  | 'openai'
-  | 'custom';
+  | 'huggingface';
+
+export const FREE_PROVIDER_IDS = new Set<string>([
+  'gemini',
+  'groq',
+  'openrouter',
+  'mistral',
+  'nvidia',
+  'huggingface',
+]);
 
 export interface AIModelDefinition {
   id: string;
@@ -24,7 +27,7 @@ export interface AIModelDefinition {
   keyHint?: string;
   endpoint?: string;
   isDefault?: boolean;
-  isFreeTier: boolean;
+  isFreeTier: true;
 }
 
 export interface ConnectedKey {
@@ -50,10 +53,10 @@ export const AI_MODELS: AIModelDefinition[] = [
     providerName: 'Google Gemini',
     modelName: 'Gemini 3.5 Flash Lite',
     badge: 'Default · Fastest Free',
-    speedNote: 'Ultra-low latency (~120+ img/min)',
+    speedNote: 'Free AI Studio key · no card required',
     apiKeyUrl: 'https://aistudio.google.com/apikey',
     apiKeyPlaceholder: 'AIzaSy...',
-    keyHint: 'Create a free API key in Google AI Studio (starts with AIzaSy).',
+    keyHint: '100% Free (no card needed). Create a key in Google AI Studio (starts with AIzaSy).',
     isDefault: true,
     isFreeTier: true,
   },
@@ -66,7 +69,19 @@ export const AI_MODELS: AIModelDefinition[] = [
     speedNote: 'Rich commercial tags & descriptions',
     apiKeyUrl: 'https://aistudio.google.com/apikey',
     apiKeyPlaceholder: 'AIzaSy...',
-    keyHint: 'Create a free API key in Google AI Studio (starts with AIzaSy).',
+    keyHint: '100% Free (no card needed). Create a key in Google AI Studio (starts with AIzaSy).',
+    isFreeTier: true,
+  },
+  {
+    id: 'gemini-2.5-flash',
+    providerId: 'gemini',
+    providerName: 'Google Gemini',
+    modelName: 'Gemini 2.5 Flash',
+    badge: 'Free Tier · Reliable Vision',
+    speedNote: 'Stable free-tier multimodal model',
+    apiKeyUrl: 'https://aistudio.google.com/apikey',
+    apiKeyPlaceholder: 'AIzaSy...',
+    keyHint: '100% Free (no card needed). Create a key in Google AI Studio (starts with AIzaSy).',
     isFreeTier: true,
   },
   {
@@ -75,10 +90,25 @@ export const AI_MODELS: AIModelDefinition[] = [
     providerName: 'OpenRouter',
     modelName: 'Auto Free Vision Router (openrouter/free)',
     badge: '100% Free Auto-Router',
-    speedNote: 'Automatically routes to live free vision models',
+    speedNote: 'Automatically routes across live free vision models',
     apiKeyUrl: 'https://openrouter.ai/keys',
     apiKeyPlaceholder: 'sk-or-v1-...',
-    keyHint: 'Create an OpenRouter key (sk-or-v1-...). Free router works without balance.',
+    keyHint:
+      '100% Free (no balance needed). Enable "Free model publication" in openrouter.ai/settings/privacy.',
+    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+    isFreeTier: true,
+  },
+  {
+    id: 'google/gemma-4-26b-a4b-it:free',
+    providerId: 'openrouter',
+    providerName: 'OpenRouter',
+    modelName: 'Gemma 4 26B Fast Vision (:free)',
+    badge: '100% Free Route',
+    speedNote: 'Fast MoE multimodal stock tagging',
+    apiKeyUrl: 'https://openrouter.ai/keys',
+    apiKeyPlaceholder: 'sk-or-v1-...',
+    keyHint:
+      '100% Free (no balance needed). Enable "Free model publication" in openrouter.ai/settings/privacy.',
     endpoint: 'https://openrouter.ai/api/v1/chat/completions',
     isFreeTier: true,
   },
@@ -91,7 +121,8 @@ export const AI_MODELS: AIModelDefinition[] = [
     speedNote: 'High-accuracy multimodal stock tagging',
     apiKeyUrl: 'https://openrouter.ai/keys',
     apiKeyPlaceholder: 'sk-or-v1-...',
-    keyHint: 'Create an OpenRouter key (sk-or-v1-...).',
+    keyHint:
+      '100% Free (no balance needed). Enable "Free model publication" in openrouter.ai/settings/privacy.',
     endpoint: 'https://openrouter.ai/api/v1/chat/completions',
     isFreeTier: true,
   },
@@ -104,7 +135,8 @@ export const AI_MODELS: AIModelDefinition[] = [
     speedNote: 'Strong OCR & commercial subject detection',
     apiKeyUrl: 'https://openrouter.ai/keys',
     apiKeyPlaceholder: 'sk-or-v1-...',
-    keyHint: 'Create an OpenRouter key (sk-or-v1-...).',
+    keyHint:
+      '100% Free (no balance needed). Enable "Free model publication" in openrouter.ai/settings/privacy.',
     endpoint: 'https://openrouter.ai/api/v1/chat/completions',
     isFreeTier: true,
   },
@@ -114,10 +146,10 @@ export const AI_MODELS: AIModelDefinition[] = [
     providerName: 'Groq LPU',
     modelName: 'Llama 4 Scout 17B Vision',
     badge: 'Free Tier · LPU Speed',
-    speedNote: 'Hardware-accelerated vision inference',
+    speedNote: 'Free tier, no credit card needed',
     apiKeyUrl: 'https://console.groq.com/keys',
     apiKeyPlaceholder: 'gsk_...',
-    keyHint: 'Create a free Groq API key (starts with gsk_).',
+    keyHint: '100% Free Tier (no card needed). Create a Groq API key (starts with gsk_).',
     endpoint: 'https://api.groq.com/openai/v1/chat/completions',
     isFreeTier: true,
   },
@@ -127,10 +159,10 @@ export const AI_MODELS: AIModelDefinition[] = [
     providerName: 'Mistral AI',
     modelName: 'Pixtral 12B Vision',
     badge: 'Free Experiment Tier',
-    speedNote: 'Direct Mistral multimodal API',
+    speedNote: 'Free direct Mistral multimodal API',
     apiKeyUrl: 'https://console.mistral.ai/api-keys/',
     apiKeyPlaceholder: 'Mistral API key...',
-    keyHint: 'Mistral Experiment free tier requires phone verification in La Plateforme.',
+    keyHint: 'Free Experiment tier (no card needed, phone verification required in La Plateforme).',
     endpoint: 'https://api.mistral.ai/v1/chat/completions',
     isFreeTier: true,
   },
@@ -143,34 +175,8 @@ export const AI_MODELS: AIModelDefinition[] = [
     speedNote: 'Low-latency batch tagging',
     apiKeyUrl: 'https://console.mistral.ai/api-keys/',
     apiKeyPlaceholder: 'Mistral API key...',
-    keyHint: 'Mistral Experiment free tier requires phone verification in La Plateforme.',
+    keyHint: 'Free Experiment tier (no card needed, phone verification required in La Plateforme).',
     endpoint: 'https://api.mistral.ai/v1/chat/completions',
-    isFreeTier: true,
-  },
-  {
-    id: 'openai/gpt-4o-mini',
-    providerId: 'github',
-    providerName: 'GitHub Models (OpenAI)',
-    modelName: 'OpenAI GPT-4o Mini (Free)',
-    badge: 'Free GitHub PAT',
-    speedNote: 'Free OpenAI vision via GitHub Models',
-    apiKeyUrl: 'https://github.com/settings/tokens?type=beta',
-    apiKeyPlaceholder: 'github_pat_... or ghp_...',
-    keyHint: 'Create a Fine-grained GitHub PAT with Account permission "Models: Read-only".',
-    endpoint: 'https://models.github.ai/inference/chat/completions',
-    isFreeTier: true,
-  },
-  {
-    id: 'gemma-4-31B-it',
-    providerId: 'sambanova',
-    providerName: 'SambaNova Cloud',
-    modelName: 'Gemma 4 31B Vision',
-    badge: 'Free Developer Tier',
-    speedNote: 'Fast RDU cloud multimodal inference',
-    apiKeyUrl: 'https://cloud.sambanova.ai/apis',
-    apiKeyPlaceholder: 'SambaNova API key...',
-    keyHint: 'Copy your API key from SambaNova Cloud.',
-    endpoint: 'https://api.sambanova.ai/v1/chat/completions',
     isFreeTier: true,
   },
   {
@@ -178,11 +184,11 @@ export const AI_MODELS: AIModelDefinition[] = [
     providerId: 'nvidia',
     providerName: 'NVIDIA NIM',
     modelName: 'Gemma 3 12B Vision NIM',
-    badge: 'Free Credits Tier',
+    badge: 'Free Developer Credits',
     speedNote: 'NVIDIA hosted serverless vision',
     apiKeyUrl: 'https://build.nvidia.com/explore/discover',
     apiKeyPlaceholder: 'nvapi-...',
-    keyHint: 'Generate a free NVIDIA NIM key (starts with nvapi-).',
+    keyHint: 'Free developer credits (no card needed). Generate an NVIDIA NIM key (starts with nvapi-).',
     endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
     isFreeTier: true,
   },
@@ -191,63 +197,13 @@ export const AI_MODELS: AIModelDefinition[] = [
     providerId: 'huggingface',
     providerName: 'Hugging Face',
     modelName: 'Qwen 3.5 9B Vision',
-    badge: 'Free Inference Router',
-    speedNote: 'Open serverless Hugging Face vision',
+    badge: 'Free Monthly Credits',
+    speedNote: 'Free serverless Hugging Face vision',
     apiKeyUrl: 'https://huggingface.co/settings/tokens',
     apiKeyPlaceholder: 'hf_...',
-    keyHint: 'Use a Hugging Face token (hf_...) with "Make calls to Inference Providers" permission.',
+    keyHint:
+      'Free monthly inference credits (no card). Enable "Make calls to Inference Providers" on your hf_ token.',
     endpoint: 'https://router.huggingface.co/v1/chat/completions',
-    isFreeTier: true,
-  },
-  {
-    id: 'Qwen/Qwen3.5-9B-together',
-    providerId: 'together',
-    providerName: 'Together AI',
-    modelName: 'Qwen 3.5 9B Vision',
-    badge: 'Serverless Vision',
-    speedNote: 'Together serverless vision endpoint',
-    apiKeyUrl: 'https://api.together.xyz/settings/api-keys',
-    apiKeyPlaceholder: 'Together API key...',
-    keyHint: 'Copy your API key from Together AI Settings.',
-    endpoint: 'https://api.together.xyz/v1/chat/completions',
-    isFreeTier: true,
-  },
-  {
-    id: 'accounts/fireworks/models/qwen3-vl-30b-a3b-instruct',
-    providerId: 'fireworks',
-    providerName: 'Fireworks AI',
-    modelName: 'Qwen3 VL 30B Vision',
-    badge: 'Free Starter Credits',
-    speedNote: 'Low-latency FireAttention VLM',
-    apiKeyUrl: 'https://fireworks.ai/account/api-keys',
-    apiKeyPlaceholder: 'fw_...',
-    keyHint: 'Create an API key in Fireworks AI.',
-    endpoint: 'https://api.fireworks.ai/inference/v1/chat/completions',
-    isFreeTier: true,
-  },
-  {
-    id: 'openai-gpt-4o-mini',
-    providerId: 'openai',
-    providerName: 'OpenAI Direct',
-    modelName: 'GPT-4o Mini',
-    badge: 'OpenAI API',
-    speedNote: 'Direct OpenAI vision API',
-    apiKeyUrl: 'https://platform.openai.com/api-keys',
-    apiKeyPlaceholder: 'sk-proj-...',
-    keyHint: 'Use a standard OpenAI API key (starts with sk-).',
-    endpoint: 'https://api.openai.com/v1/chat/completions',
-    isFreeTier: true,
-  },
-  {
-    id: 'custom-openai-compatible',
-    providerId: 'custom',
-    providerName: 'Custom OpenAI Endpoint',
-    modelName: 'Custom Vision Model',
-    badge: 'Any Free Endpoint',
-    speedNote: 'Connect any OpenAI-compatible URL',
-    apiKeyUrl: 'https://openrouter.ai/keys',
-    apiKeyPlaceholder: 'Bearer token / API key...',
-    endpoint: '',
     isFreeTier: true,
   },
 ];

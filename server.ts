@@ -256,7 +256,9 @@ app.post('/api/extract', async (req, res) => {
       });
 
       const preferred =
-        modelId === 'gemini-4-hydrogen' || modelId === 'gemini-3.5-flash-lite'
+        modelId === 'gemini-4-hydrogen' ||
+        modelId === 'gemini-3.5-flash-lite' ||
+        modelId === 'gemini-2.5-flash'
           ? modelId
           : 'gemini-3.5-flash-lite';
       const candidates = Array.from(new Set([preferred, ...GEMINI_FALLBACK_MODELS]));
@@ -587,7 +589,9 @@ app.post('/api/test-key', async (req, res) => {
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
       const preferred =
-        modelId === 'gemini-4-hydrogen' || modelId === 'gemini-3.5-flash-lite'
+        modelId === 'gemini-4-hydrogen' ||
+        modelId === 'gemini-3.5-flash-lite' ||
+        modelId === 'gemini-2.5-flash'
           ? modelId
           : 'gemini-3.5-flash-lite';
       const candidates = Array.from(new Set([preferred, ...GEMINI_FALLBACK_MODELS]));

@@ -42,8 +42,6 @@ export function ModelPoolSection({
 }: ModelPoolSectionProps) {
   const [selectedModelId, setSelectedModelId] = useState<string>(AI_MODELS[0].id);
   const [apiKeyInput, setApiKeyInput] = useState('');
-  const [customBaseUrl, setCustomBaseUrl] = useState('');
-  const [customModelName, setCustomModelName] = useState('');
   const [testing, setTesting] = useState(false);
   const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
   const [editingKeyValue, setEditingKeyValue] = useState('');
@@ -110,10 +108,6 @@ export function ModelPoolSection({
       setFeedback({ type: 'err', text: 'Paste an API key first.' });
       return;
     }
-    if (selectedModel.providerId === 'custom' && (!customBaseUrl.trim() || !customModelName.trim())) {
-      setFeedback({ type: 'err', text: 'Enter Custom Base URL and Model ID.' });
-      return;
-    }
 
     setTesting(true);
     setFeedback(null);
@@ -126,8 +120,6 @@ export function ModelPoolSection({
           providerId: selectedModel.providerId,
           modelId: selectedModel.id,
           apiKey: trimmed,
-          customBaseUrl: customBaseUrl.trim(),
-          customModelName: customModelName.trim(),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
@@ -149,13 +141,8 @@ export function ModelPoolSection({
         id: `${selectedModel.providerId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         providerId: selectedModel.providerId,
         modelId: selectedModel.id,
-        label:
-          selectedModel.providerId === 'custom'
-            ? customModelName.trim()
-            : `${selectedModel.providerName} · ${selectedModel.modelName}`,
+        label: `${selectedModel.providerName} · ${selectedModel.modelName}`,
         apiKey: trimmed,
-        customBaseUrl: selectedModel.providerId === 'custom' ? customBaseUrl.trim() : undefined,
-        customModelName: selectedModel.providerId === 'custom' ? customModelName.trim() : undefined,
         enabled: true,
         status: 'ready',
         requestsSucceeded: 0,
@@ -254,25 +241,6 @@ export function ModelPoolSection({
             <span>{testing ? 'Testing' : 'Add Key'}</span>
           </button>
         </div>
-
-        {selectedModel.providerId === 'custom' && (
-          <div className="md:col-span-12 grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <input
-              type="url"
-              value={customBaseUrl}
-              onChange={(e) => setCustomBaseUrl(e.target.value)}
-              placeholder="Base URL (e.g. https://api.example.com/v1)"
-              className="well-3d rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-red-500/70"
-            />
-            <input
-              type="text"
-              value={customModelName}
-              onChange={(e) => setCustomModelName(e.target.value)}
-              placeholder="Model Name"
-              className="well-3d rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-red-500/70"
-            />
-          </div>
-        )}
       </form>
 
       {selectedModel.keyHint && (
