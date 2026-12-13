@@ -141,10 +141,10 @@ export const AI_MODELS: AIModelDefinition[] = [
     isFreeTier: true,
   },
   {
-    id: 'meta-llama/llama-4-scout-17b-16e-instruct',
+    id: 'qwen/qwen3.8-27b',
     providerId: 'groq',
     providerName: 'Groq LPU',
-    modelName: 'Llama 4 Scout 17B Vision',
+    modelName: 'Qwen 3.8 27B Vision',
     badge: 'Free Tier · LPU Speed',
     speedNote: 'Free tier, no credit card needed',
     apiKeyUrl: 'https://console.groq.com/keys',

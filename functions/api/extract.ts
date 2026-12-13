@@ -346,7 +346,13 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
     }
 
     let resolvedModelName = String(modelId || '');
-    if (providerId === 'openai' && modelId === 'openai-gpt-4o-mini') {
+    if (
+      providerId === 'groq' &&
+      (modelId === 'meta-llama/llama-4-scout-17b-16e-instruct' ||
+        modelId === 'meta-llama/llama-4-maverick-17b-128e-instruct')
+    ) {
+      resolvedModelName = 'qwen/qwen3.8-27b';
+    } else if (providerId === 'openai' && modelId === 'openai-gpt-4o-mini') {
       resolvedModelName = 'gpt-4o-mini';
     } else if (providerId === 'github' && modelId === 'gpt-4o-mini') {
       resolvedModelName = 'openai/gpt-4o-mini';
@@ -380,7 +386,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       headers['Accept'] = 'application/vnd.github+json';
     }
 
-    const modelCandidates =
+    let modelCandidates =
       providerId === 'openai'
         ? Array.from(new Set([resolvedModelName, 'gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o']))
         : providerId === 'openrouter'
@@ -389,6 +395,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
                 'google/gemma-4-26b-a4b-it:free',
                 'google/gemma-4-31b-it:free',
                 'nvidia/nemotron-3.5-super-vl:free',
+                'meta/muse-ember-1.1:free',
                 'openrouter/free',
               ]
             : Array.from(
@@ -397,16 +404,25 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
                   'google/gemma-4-26b-a4b-it:free',
                   'google/gemma-4-31b-it:free',
                   'nvidia/nemotron-3.5-super-vl:free',
+                  'meta/muse-ember-1.1:free',
                 ])
               )
           : providerId === 'mistral'
-            ? Array.from(new Set([resolvedModelName, 'pixtral-12b-latest', 'mistral-small-latest']))
+            ? Array.from(
+                new Set([
+                  resolvedModelName,
+                  'pixtral-12b-latest',
+                  'mistral-small-latest',
+                  'mistral-medium-latest',
+                  'pixtral-12b-2409',
+                ])
+              )
             : providerId === 'groq'
               ? Array.from(
                   new Set([
                     resolvedModelName,
-                    'meta-llama/llama-4-scout-17b-16e-instruct',
-                    'meta-llama/llama-4-maverick-17b-128e-instruct',
+                    'qwen/qwen3.8-27b',
+                    'meta-models/muse-spark-open',
                   ])
                 )
               : providerId === 'nvidia'
@@ -414,6 +430,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
                     new Set([
                       resolvedModelName,
                       'google/gemma-3-12b-it',
+                      'google/gemma-3-4b-it',
                       'nvidia/nemotron-3.5-super-vl-120b-a12b',
                     ])
                   )
@@ -422,8 +439,9 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
                       new Set([
                         resolvedModelName,
                         'Qwen/Qwen3.5-9B',
-                        'Qwen/Qwen3-VL-8B-Instruct',
+                        'google/gemma-4-26B-A4B-it',
                         'google/gemma-4-31B-it',
+                        'Qwen/Qwen3-VL-8B-Instruct',
                         'google/gemma-3-27b-it',
                       ])
                     )
@@ -443,28 +461,41 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       String(providerId)
     );
 
-    const buildChatBody = (candidate: string, includeOptionalFlags: boolean) => {
+    const buildChatBody = (
+      candidate: string,
+      includeOptionalFlags: boolean,
+      mergeSystemIntoUser = false
+    ) => {
       const imageUrlObj: { url: string; detail?: 'low' } = {
         url: `data:${safeMime};base64,${imageBase64}`,
       };
       if (providerId === 'openai') {
         imageUrlObj.detail = 'low';
       }
+      const messages = mergeSystemIntoUser
+        ? [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: `${SYSTEM_PROMPT}\n\n${userPrompt}` },
+                { type: 'image_url', image_url: imageUrlObj },
+              ],
+            },
+          ]
+        : [
+            { role: 'system', content: SYSTEM_PROMPT },
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: userPrompt },
+                { type: 'image_url', image_url: imageUrlObj },
+              ],
+            },
+          ];
+
       const payload: Record<string, unknown> = {
         model: candidate,
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: userPrompt },
-              {
-                type: 'image_url',
-                image_url: imageUrlObj,
-              },
-            ],
-          },
-        ],
+        messages,
         max_tokens: 2600,
         temperature: 0.2,
       };
@@ -475,6 +506,9 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
         if (providerId === 'openrouter') {
           payload.reasoning = { enabled: false };
         }
+        if (providerId === 'groq' && candidate.includes('qwen')) {
+          payload.reasoning_effort = 'none';
+        }
       }
       return payload;
     };
@@ -482,27 +516,29 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
     let upstreamRes: Response | null = null;
     let errText = '';
     let usedModel = resolvedModelName;
+    let groqDiscovered = false;
 
-    for (const candidate of modelCandidates) {
+    for (let idx = 0; idx < modelCandidates.length; idx++) {
+      const candidate = modelCandidates[idx];
       usedModel = candidate;
       upstreamRes = await fetch(endpoint, {
         method: 'POST',
         headers,
-        body: JSON.stringify(buildChatBody(candidate, true)),
+        body: JSON.stringify(buildChatBody(candidate, true, false)),
         signal: AbortSignal.timeout(30000),
       });
 
       if (!upstreamRes.ok && upstreamRes.status === 400) {
         const firstErr = await upstreamRes.text().catch(() => '');
-        if (/response_format|reasoning|json_object|unsupported parameter/i.test(firstErr)) {
-          upstreamRes = await fetch(endpoint, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(buildChatBody(candidate, false)),
-            signal: AbortSignal.timeout(30000),
-          });
-        } else {
-          errText = firstErr;
+        const mergeSys = /system/i.test(firstErr);
+        upstreamRes = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(buildChatBody(candidate, false, mergeSys)),
+          signal: AbortSignal.timeout(30000),
+        });
+        if (!upstreamRes.ok) {
+          errText = await upstreamRes.text().catch(() => '');
         }
       }
 
@@ -517,6 +553,41 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
           errText
         );
       if (isBillingOrQuotaStop) break;
+
+      // If Groq static IDs fail with 404/not-found, dynamically discover live Groq vision models once
+      if (
+        providerId === 'groq' &&
+        !groqDiscovered &&
+        (upstreamRes.status === 404 || /does not exist|model_not_found|decommissioned/i.test(errText))
+      ) {
+        groqDiscovered = true;
+        try {
+          const mRes = await fetch('https://api.groq.com/openai/v1/models', {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${trimmedKey}`, ...UA_HEADER },
+            signal: AbortSignal.timeout(6000),
+          });
+          if (mRes.ok) {
+            const mJson = (await mRes.json().catch(() => ({}))) as {
+              data?: Array<{ id?: string; active?: boolean }>;
+            };
+            const liveIds = (mJson.data || [])
+              .filter((m) => m.id && m.active !== false)
+              .map((m) => String(m.id));
+            const discovered = liveIds.filter(
+              (id) =>
+                /qwen3\.8|qwen.*vl|vision|pixtral|gemma-4|muse-spark/i.test(id) &&
+                !modelCandidates.includes(id)
+            );
+            if (discovered.length > 0) {
+              modelCandidates = [...modelCandidates, ...discovered];
+            }
+          }
+        } catch {
+          // continue
+        }
+      }
+
       if (
         upstreamRes.status !== 404 &&
         upstreamRes.status !== 400 &&

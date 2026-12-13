@@ -28,6 +28,9 @@ const UA_HEADER = { 'User-Agent': 'FizainMetadata/1.0' };
 
 function resolveUpstreamModelName(providerId: string, modelId?: string, customModelName?: string): string {
   const id = String(modelId || '');
+  if (providerId === 'groq' && (id === 'meta-llama/llama-4-scout-17b-16e-instruct' || id === 'meta-llama/llama-4-maverick-17b-128e-instruct')) {
+    return 'qwen/qwen3.8-27b';
+  }
   if (providerId === 'openai' && id === 'openai-gpt-4o-mini') return 'gpt-4o-mini';
   if (providerId === 'github' && id === 'gpt-4o-mini') return 'openai/gpt-4o-mini';
   if (providerId === 'together' && id === 'Qwen/Qwen3.5-9B-together') return 'Qwen/Qwen3.5-9B';
@@ -51,6 +54,7 @@ function getCandidateModels(providerId: string, resolvedModelName: string): stri
         'google/gemma-4-26b-a4b-it:free',
         'google/gemma-4-31b-it:free',
         'nvidia/nemotron-3.5-super-vl:free',
+        'meta/muse-ember-1.1:free',
         'openrouter/free',
       ];
     }
@@ -60,24 +64,38 @@ function getCandidateModels(providerId: string, resolvedModelName: string): stri
         'google/gemma-4-26b-a4b-it:free',
         'google/gemma-4-31b-it:free',
         'nvidia/nemotron-3.5-super-vl:free',
+        'meta/muse-ember-1.1:free',
       ])
     );
   }
   if (providerId === 'mistral') {
-    return Array.from(new Set([resolvedModelName, 'pixtral-12b-latest', 'mistral-small-latest']));
+    return Array.from(
+      new Set([
+        resolvedModelName,
+        'pixtral-12b-latest',
+        'mistral-small-latest',
+        'mistral-medium-latest',
+        'pixtral-12b-2409',
+      ])
+    );
   }
   if (providerId === 'groq') {
     return Array.from(
       new Set([
         resolvedModelName,
-        'meta-llama/llama-4-scout-17b-16e-instruct',
-        'meta-llama/llama-4-maverick-17b-128e-instruct',
+        'qwen/qwen3.8-27b',
+        'meta-models/muse-spark-open',
       ])
     );
   }
   if (providerId === 'nvidia') {
     return Array.from(
-      new Set([resolvedModelName, 'google/gemma-3-12b-it', 'nvidia/nemotron-3.5-super-vl-120b-a12b'])
+      new Set([
+        resolvedModelName,
+        'google/gemma-3-12b-it',
+        'google/gemma-3-4b-it',
+        'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      ])
     );
   }
   if (providerId === 'huggingface') {
@@ -85,8 +103,9 @@ function getCandidateModels(providerId: string, resolvedModelName: string): stri
       new Set([
         resolvedModelName,
         'Qwen/Qwen3.5-9B',
-        'Qwen/Qwen3-VL-8B-Instruct',
+        'google/gemma-4-26B-A4B-it',
         'google/gemma-4-31B-it',
+        'Qwen/Qwen3-VL-8B-Instruct',
         'google/gemma-3-27b-it',
       ])
     );
@@ -260,7 +279,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       modelId,
       customModelName
     );
-    const candidates = getCandidateModels(String(providerId), resolvedModelName);
+    let candidates = getCandidateModels(String(providerId), resolvedModelName);
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -272,6 +291,40 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       headers['X-Title'] = 'Fizain Metadata';
     } else if (providerId === 'github') {
       headers['Accept'] = 'application/vnd.github+json';
+    }
+
+    // For Groq, discover live multimodal models from the user's account as fallback
+    if (providerId === 'groq') {
+      try {
+        const mRes = await fetch('https://api.groq.com/openai/v1/models', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${trimmedKey}`, ...UA_HEADER },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (mRes.status === 401 || mRes.status === 403) {
+          const raw = await mRes.text().catch(() => '');
+          return Response.json(
+            { ok: false, error: extractErrorMessage(raw, 'Invalid Groq API key') },
+            { status: mRes.status }
+          );
+        }
+        if (mRes.ok) {
+          const mJson = (await mRes.json().catch(() => ({}))) as {
+            data?: Array<{ id?: string; active?: boolean }>;
+          };
+          const liveIds = (mJson.data || [])
+            .filter((m) => m.id && m.active !== false)
+            .map((m) => String(m.id));
+          const liveSet = new Set(liveIds);
+          const filtered = candidates.filter((c) => liveSet.has(c));
+          const discoveredVision = liveIds.filter((id) =>
+            /qwen3\.8|qwen.*vl|vision|pixtral|gemma-4|muse-spark/i.test(id)
+          );
+          candidates = Array.from(new Set([...filtered, ...discoveredVision, ...candidates]));
+        }
+      } catch {
+        // continue with static candidates
+      }
     }
 
     let lastStatus = 500;
