@@ -2,6 +2,7 @@ import type { ConnectedKey } from '../data/models';
 import type { TargetFormat } from '../lib/firebase';
 import type { ExtractedMetadataItem } from './csvExporter';
 import { compressImageForAI } from './imageProcessor';
+import { extractVideoStoryboardForAI } from './videoProcessor';
 
 export interface LogEntry {
   id: string;
@@ -69,6 +70,7 @@ export async function runHighSpeedBatch(params: {
   keys: ConnectedKey[];
   useServerGeminiFallback: boolean;
   targetFormat: TargetFormat;
+  mediaType?: 'image' | 'video';
   signal: AbortSignal;
   callbacks: BatchCallbacks;
 }): Promise<{
@@ -83,10 +85,13 @@ export async function runHighSpeedBatch(params: {
     keys,
     useServerGeminiFallback,
     targetFormat,
+    mediaType = 'image',
     signal,
     callbacks,
   } = params;
   const startTime = performance.now();
+  const isVideo = mediaType === 'video';
+  const itemNoun = isVideo ? 'videos' : 'images';
 
   const getDefaultConcurrency = (providerId: string): number => {
     if (providerId === 'gemini') return 5;
@@ -138,7 +143,7 @@ export async function runHighSpeedBatch(params: {
   callbacks.onLog(
     makeLog(
       'info',
-      `Batch started: ${files.length} images · ${pool.length} active route(s) · ${concurrency} worker${concurrency > 1 ? 's' : ''} (fastest-route priority)`
+      `Batch started: ${files.length} ${itemNoun} · ${pool.length} active route(s) · ${concurrency} worker${concurrency > 1 ? 's' : ''} (fastest-route priority)`
     )
   );
 
@@ -149,13 +154,24 @@ export async function runHighSpeedBatch(params: {
   const indexedResults: Array<{ idx: number; item: ExtractedMetadataItem }> = [];
   const failedFiles: FailedBatchFile[] = [];
 
-  // Look-ahead image compression cache so workers don't stall decoding/resizing images sequentially
-  const compressedCache = new Map<number, Promise<{ base64: string; mimeType: string }>>();
+  type PreparedVisualPayload = {
+    base64: string;
+    mimeType: string;
+    durationSec?: number;
+    width?: number;
+    height?: number;
+  };
+
+  const prepareMediaPayload = (file: File): Promise<PreparedVisualPayload> =>
+    isVideo ? extractVideoStoryboardForAI(file) : compressImageForAI(file);
+
+  // Look-ahead media preparation cache so workers don't stall decoding/resizing images or video frames sequentially
+  const compressedCache = new Map<number, Promise<PreparedVisualPayload>>();
   const prefetchAhead = Math.min(4, Math.max(2, concurrency));
   const ensurePrefetched = (idx: number) => {
     if (idx >= files.length || signal.aborted || fatalAuthStop) return;
     if (!compressedCache.has(idx)) {
-      const p = compressImageForAI(files[idx]);
+      const p = prepareMediaPayload(files[idx]);
       p.catch(() => {});
       compressedCache.set(idx, p);
     }
@@ -248,14 +264,14 @@ export async function runHighSpeedBatch(params: {
 
   const processSingleFile = async (file: File, fileIdx: number): Promise<void> => {
     ensurePrefetched(fileIdx + prefetchAhead);
-    let compressed: { base64: string; mimeType: string } | null = null;
+    let compressed: PreparedVisualPayload | null = null;
     try {
-      const pendingCompression = compressedCache.get(fileIdx) ?? compressImageForAI(file);
+      const pendingCompression = compressedCache.get(fileIdx) ?? prepareMediaPayload(file);
       compressedCache.delete(fileIdx);
       compressed = await pendingCompression;
     } catch (err: unknown) {
       compressedCache.delete(fileIdx);
-      const reason = err instanceof Error ? err.message : 'Failed to decode image';
+      const reason = err instanceof Error ? err.message : `Failed to decode ${isVideo ? 'video' : 'image'}`;
       failedFiles.push({ file, reason });
       completed++;
       callbacks.onLog(makeLog('error', `Skipped ${file.name}: ${reason}`));
@@ -331,6 +347,13 @@ export async function runHighSpeedBatch(params: {
               mimeType: compressed.mimeType,
               filename: file.name,
               targetFormat,
+              mediaType,
+              ...(isVideo && compressed.durationSec
+                ? { videoDurationSec: compressed.durationSec }
+                : {}),
+              ...(isVideo && compressed.width && compressed.height
+                ? { videoDimensions: `${compressed.width}x${compressed.height}` }
+                : {}),
             }),
             signal: reqController.signal,
           });
@@ -622,7 +645,7 @@ export async function runHighSpeedBatch(params: {
     callbacks.onLog(
       makeLog(
         failedFiles.length > 0 ? 'warn' : 'info',
-        `Completed ${results.length}/${files.length} images in ${durationSeconds.toFixed(
+        `Completed ${results.length}/${files.length} ${itemNoun} in ${durationSeconds.toFixed(
           1
         )}s (${totalRetries} retries${failedFiles.length > 0 ? `, ${failedFiles.length} failed` : ''}).`
       )

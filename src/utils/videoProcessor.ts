@@ -1,0 +1,305 @@
+import { getRelativePath, readDroppedFilesByPredicate } from './imageProcessor';
+
+const SUPPORTED_VIDEO_EXTENSIONS = new Set([
+  'mp4',
+  'mov',
+  'webm',
+  'm4v',
+  'mkv',
+  'avi',
+  'ogv',
+  'ogg',
+  '3gp',
+  '3g2',
+  'flv',
+  'wmv',
+  'mpeg',
+  'mpg',
+  'mts',
+  'm2ts',
+  'ts',
+  'vob',
+  'divx',
+  'asf',
+  'f4v',
+]);
+
+export interface DetectedVideoFile {
+  file: File;
+  relativePath: string;
+}
+
+export interface VideoStoryboardPayload {
+  base64: string;
+  mimeType: string;
+  durationSec?: number;
+  width?: number;
+  height?: number;
+}
+
+export function isSupportedVideoFile(file: File): boolean {
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  if (SUPPORTED_VIDEO_EXTENSIONS.has(ext)) {
+    return true;
+  }
+  if (file.type && file.type.startsWith('video/')) {
+    return true;
+  }
+  return false;
+}
+
+export function extractVideoFolderName(items: DetectedVideoFile[]): string {
+  for (const item of items) {
+    if (item.relativePath.includes('/')) {
+      return item.relativePath.split('/')[0];
+    }
+  }
+  return `Batch (${items.length} videos)`;
+}
+
+export function normalizeSelectedVideoFiles(rawFiles: File[]): DetectedVideoFile[] {
+  return rawFiles
+    .filter(isSupportedVideoFile)
+    .map((file) => ({
+      file,
+      relativePath: getRelativePath(file),
+    }))
+    .sort((a, b) => a.relativePath.localeCompare(b.relativePath, undefined, { numeric: true }));
+}
+
+export async function readDroppedVideoItems(
+  dataTransfer: DataTransfer
+): Promise<{ files: DetectedVideoFile[]; folderName: string }> {
+  return readDroppedFilesByPredicate(dataTransfer, isSupportedVideoFile, 'videos');
+}
+
+// Cap concurrent browser <video> hardware decoders to 3 so dropping large 4K folders never stalls
+const MAX_VIDEO_DECODERS = 3;
+let activeDecoders = 0;
+const decoderQueue: Array<() => void> = [];
+
+function acquireDecoderSlot(): Promise<void> {
+  if (activeDecoders < MAX_VIDEO_DECODERS) {
+    activeDecoders += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    decoderQueue.push(() => {
+      activeDecoders += 1;
+      resolve();
+    });
+  });
+}
+
+function releaseDecoderSlot(): void {
+  activeDecoders = Math.max(0, activeDecoders - 1);
+  const next = decoderQueue.shift();
+  if (next) next();
+}
+
+function waitForVideoFrameReady(video: HTMLVideoElement, filename: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (video.readyState >= 2 && video.videoWidth > 0) {
+      resolve();
+      return;
+    }
+
+    let settled = false;
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.removeEventListener('loadeddata', onReady);
+      video.removeEventListener('canplay', onReady);
+      video.removeEventListener('error', onError);
+      if (err) reject(err);
+      else resolve();
+    };
+
+    const onReady = () => {
+      if (video.videoWidth > 0 && video.readyState >= 2) {
+        finish();
+      }
+    };
+
+    const onError = () => {
+      finish(
+        new Error(
+          `Browser cannot decode video codec for ${filename}. Convert to H.264 MP4/WebM or compatible MOV.`
+        )
+      );
+    };
+
+    const timer = window.setTimeout(() => {
+      if (video.videoWidth > 0) {
+        finish();
+      } else {
+        finish(new Error(`Timed out decoding ${filename} in browser.`));
+      }
+    }, 12000);
+
+    video.addEventListener('loadeddata', onReady);
+    video.addEventListener('canplay', onReady);
+    video.addEventListener('error', onError);
+  });
+}
+
+function seekVideoTo(video: HTMLVideoElement, targetSec: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.removeEventListener('seeked', onSeeked);
+      video.removeEventListener('error', onError);
+      resolve(ok);
+    };
+
+    const onSeeked = () => finish(true);
+    const onError = () => finish(false);
+    const timer = window.setTimeout(() => finish(false), 2500);
+
+    video.addEventListener('seeked', onSeeked);
+    video.addEventListener('error', onError);
+    try {
+      video.currentTime = Math.max(0, targetSec);
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+/**
+ * Decodes up to 3 sequential keyframes (start, middle, end) from any browser-playable video
+ * into a single compact horizontal storyboard JPEG (~40-90 KB) so ALL vision models
+ * (Gemini, Groq, OpenRouter, Mistral, NVIDIA, Hugging Face) see motion progression at image speed.
+ */
+export async function extractVideoStoryboardForAI(file: File): Promise<VideoStoryboardPayload> {
+  await acquireDecoderSlot();
+  const objectUrl = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.defaultMuted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+
+  const frameCanvases: HTMLCanvasElement[] = [];
+
+  try {
+    video.src = objectUrl;
+    video.load();
+    await waitForVideoFrameReady(video, file.name);
+
+    const srcW = Math.max(1, video.videoWidth || 640);
+    const srcH = Math.max(1, video.videoHeight || 360);
+    const duration =
+      Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+
+    // Fit each frame panel inside 300x210 while keeping exact video aspect ratio
+    const scale = Math.min(300 / srcW, 210 / srcH, 1);
+    const tileW = Math.max(64, Math.round(srcW * scale));
+    const tileH = Math.max(64, Math.round(srcH * scale));
+
+    const captureCurrentFrame = () => {
+      const c = document.createElement('canvas');
+      c.width = tileW;
+      c.height = tileH;
+      const cctx = c.getContext('2d');
+      if (cctx) {
+        cctx.fillStyle = '#09090b';
+        cctx.fillRect(0, 0, tileW, tileH);
+        cctx.imageSmoothingEnabled = true;
+        cctx.imageSmoothingQuality = 'medium';
+        cctx.drawImage(video, 0, 0, tileW, tileH);
+        frameCanvases.push(c);
+      }
+    };
+
+    if (duration > 1.2) {
+      const targets = [
+        duration * 0.12,
+        duration * 0.5,
+        Math.min(duration - 0.15, duration * 0.86),
+      ];
+      for (const ts of targets) {
+        const ok = await seekVideoTo(video, ts);
+        if (ok) {
+          captureCurrentFrame();
+        }
+      }
+      if (frameCanvases.length === 0) {
+        captureCurrentFrame();
+      }
+    } else if (duration > 0.35) {
+      captureCurrentFrame();
+      const ok = await seekVideoTo(video, Math.min(duration - 0.05, duration * 0.72));
+      if (ok) {
+        captureCurrentFrame();
+      }
+    } else {
+      captureCurrentFrame();
+    }
+
+    if (frameCanvases.length === 0) {
+      throw new Error(`No video frames captured for ${file.name}`);
+    }
+
+    const gap = frameCanvases.length > 1 ? 4 : 0;
+    const totalW = frameCanvases.length * tileW + gap * (frameCanvases.length - 1);
+    const totalH = tileH;
+
+    const MAX_BASE64_CHARS = 1_600_000;
+    const encodeStrip = (quality: number, scaleDown = 1): string => {
+      const outW = Math.max(64, Math.round(totalW * scaleDown));
+      const outH = Math.max(64, Math.round(totalH * scaleDown));
+      const out = document.createElement('canvas');
+      out.width = outW;
+      out.height = outH;
+      try {
+        const ctx = out.getContext('2d');
+        if (!ctx) throw new Error('Canvas 2D unavailable');
+        ctx.fillStyle = '#09090b';
+        ctx.fillRect(0, 0, outW, outH);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'medium';
+        const scaledTileW = Math.round(tileW * scaleDown);
+        const scaledGap = Math.round(gap * scaleDown);
+        frameCanvases.forEach((fc, idx) => {
+          ctx.drawImage(fc, idx * (scaledTileW + scaledGap), 0, scaledTileW, outH);
+        });
+        const dataUrl = out.toDataURL('image/jpeg', quality);
+        return dataUrl.split(',')[1] || '';
+      } finally {
+        out.width = 0;
+        out.height = 0;
+      }
+    };
+
+    let base64 = encodeStrip(0.74, 1);
+    if (!base64 || base64.length > MAX_BASE64_CHARS) {
+      base64 = encodeStrip(0.56, 0.75);
+    }
+    if (!base64) {
+      throw new Error(`Failed to encode storyboard for ${file.name}`);
+    }
+
+    return {
+      base64,
+      mimeType: 'image/jpeg',
+      durationSec: duration > 0 ? Number(duration.toFixed(1)) : undefined,
+      width: srcW,
+      height: srcH,
+    };
+  } finally {
+    for (const fc of frameCanvases) {
+      fc.width = 0;
+      fc.height = 0;
+    }
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    URL.revokeObjectURL(objectUrl);
+    releaseDecoderSlot();
+  }
+}

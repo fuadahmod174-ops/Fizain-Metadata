@@ -152,7 +152,7 @@ export async function syncUserProfile(user: User, force = false): Promise<void> 
   }
 }
 
-export type TargetFormat =
+export type ImageTargetFormat =
   | 'original'
   | 'eps'
   | 'ai'
@@ -163,6 +163,31 @@ export type TargetFormat =
   | 'jpg'
   | 'tiff'
   | 'zip';
+
+export type VideoTargetFormat =
+  | 'original'
+  | 'mp4'
+  | 'mov'
+  | 'webm'
+  | 'm4v'
+  | 'avi'
+  | 'mkv'
+  | 'zip';
+
+export type TargetFormat = ImageTargetFormat | VideoTargetFormat;
+
+const FIRESTORE_ALLOWED_FORMATS = new Set<string>([
+  'original',
+  'eps',
+  'ai',
+  'svg',
+  'pdf',
+  'psd',
+  'png',
+  'jpg',
+  'tiff',
+  'zip',
+]);
 
 export interface BatchRecord {
   id: string;
@@ -190,12 +215,15 @@ export async function recordExportBatch(params: {
     if (auth.currentUser && !syncedProfileUids.has(params.uid)) {
       await syncUserProfile(auth.currentUser);
     }
+    const firestoreFormat = FIRESTORE_ALLOWED_FORMATS.has(params.targetFormat)
+      ? params.targetFormat
+      : 'original';
     const docRef = await addDoc(collection(db, path), {
       ownerId: params.uid,
       folderName: (params.folderName || 'Selected Folder').slice(0, 200),
       totalImages: Math.max(1, Math.min(10000, Math.round(params.totalImages))),
       successCount: Math.max(0, Math.min(Math.round(params.totalImages), Math.round(params.successCount))),
-      targetFormat: params.targetFormat,
+      targetFormat: firestoreFormat,
       platforms: params.platforms.slice(0, 10).map((p) => String(p).slice(0, 60)),
       durationSeconds: Math.max(0, Math.min(86400, Number(params.durationSeconds.toFixed(1)))),
       createdAt: serverTimestamp(),

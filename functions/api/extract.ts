@@ -51,15 +51,30 @@ Analyze the provided image and return strictly valid JSON with:
 
 Return ONLY raw JSON without markdown fences.`;
 
+const VIDEO_SYSTEM_PROMPT = `You are an expert microstock video SEO metadata specialist for Adobe Stock, Shutterstock, iStock, Pond5, and Freepik / Magnific.
+The provided image is a horizontal storyboard showing sequential keyframes (start, middle, end) from a single stock video clip.
+Analyze the subject, action, motion, camera angle/movement, lighting, and setting across the frames and return strictly valid JSON with:
+- "title": Clear, descriptive commercial stock footage title (40 to 95 characters, describing the action/motion and subject, no commas, semicolons, quotes, hashtags, or brand names).
+- "description": Detailed, natural commercial footage description (1 to 2 sentences, 90 to 200 characters, mentioning action, camera framing/movement, and scene).
+- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock video keywords ordered by importance (include visible motion or cinematography terms like slow motion, aerial, timelapse, tracking shot, loop, background, footage where accurate; no duplicates, no hashtags).
+- "contentType": Exactly one of "Video", "Animation", or "3D Render".
+- "category": Best matching stock category from ["Abstract", "Animals", "Architecture", "Business", "Education", "Food & Drink", "Health", "Holidays", "Industrial", "Lifestyle", "Nature", "People", "Science", "Sports", "Technology", "Transport", "Travel", "Backgrounds"].
+
+Return ONLY raw JSON without markdown fences.`;
+
 interface ExtractedPayload {
   title: string;
   description: string;
   tags: string[];
-  contentType: 'Photo' | 'Illustration' | 'Vector' | '3D Render';
+  contentType: 'Photo' | 'Illustration' | 'Vector' | '3D Render' | 'Video' | 'Animation';
   category: string;
 }
 
-function normalizeMetadata(raw: unknown, isVectorTarget: boolean): ExtractedPayload {
+function normalizeMetadata(
+  raw: unknown,
+  isVectorTarget: boolean,
+  isVideoMedia = false
+): ExtractedPayload {
   const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
 
   const rawTitle = typeof obj.title === 'string' ? obj.title.trim() : '';
@@ -83,15 +98,21 @@ function normalizeMetadata(raw: unknown, isVectorTarget: boolean): ExtractedPayl
     )
   ).slice(0, 48);
 
-  const validTypes = ['Photo', 'Illustration', 'Vector', '3D Render'] as const;
-  let contentType: ExtractedPayload['contentType'] = 'Photo';
+  const validTypes = ['Photo', 'Illustration', 'Vector', '3D Render', 'Video', 'Animation'] as const;
+  let contentType: ExtractedPayload['contentType'] = isVideoMedia ? 'Video' : 'Photo';
   if (typeof obj.contentType === 'string') {
     const found = validTypes.find(
       (v) => v.toLowerCase() === obj.contentType?.toString().toLowerCase()
     );
     if (found) contentType = found;
   }
-  if (isVectorTarget && contentType === 'Photo') {
+  if (isVideoMedia) {
+    if (contentType === 'Illustration' || contentType === 'Vector') {
+      contentType = 'Animation';
+    } else if (contentType === 'Photo') {
+      contentType = 'Video';
+    }
+  } else if (isVectorTarget && contentType === 'Photo') {
     contentType = 'Vector';
   }
 
@@ -164,6 +185,9 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       mimeType?: string;
       filename?: string;
       targetFormat?: string;
+      mediaType?: 'image' | 'video';
+      videoDurationSec?: number;
+      videoDimensions?: string;
     };
 
     const {
@@ -176,23 +200,55 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       mimeType,
       filename,
       targetFormat,
+      mediaType,
+      videoDurationSec,
+      videoDimensions,
     } = body;
 
     if (!imageBase64 || typeof imageBase64 !== 'string') {
       return Response.json({ error: 'Missing image payload', retryable: false }, { status: 400 });
     }
 
-    const isVectorTarget = ['eps', 'ai', 'svg', 'pdf'].includes(String(targetFormat || 'original'));
-    const isPsdTarget = String(targetFormat || 'original') === 'psd';
+    const isVideoMedia = mediaType === 'video';
+    const isVectorTarget = !isVideoMedia && ['eps', 'ai', 'svg', 'pdf'].includes(String(targetFormat || 'original'));
+    const isPsdTarget = !isVideoMedia && String(targetFormat || 'original') === 'psd';
+    const activeSystemPrompt = isVideoMedia ? VIDEO_SYSTEM_PROMPT : SYSTEM_PROMPT;
     const safeMime =
       typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
-    const userPrompt = `File: "${String(filename || 'image.jpg')}". ${
-      isVectorTarget
-        ? 'The contributor is exporting this asset as a vector file (EPS/AI/SVG/PDF). Include vector/illustration keywords where accurate.'
-        : isPsdTarget
-          ? 'The contributor is exporting this asset as a layered Photoshop PSD file/mockup. Include psd/template/mockup keywords where accurate.'
-          : ''
-    } Extract commercial stock title, description, 35+ tags, contentType, and category as JSON.`;
+    const videoNotes: string[] = [];
+    if (isVideoMedia) {
+      if (typeof videoDurationSec === 'number' && videoDurationSec > 0) {
+        videoNotes.push(`Clip duration: ${videoDurationSec}s.`);
+      }
+      if (typeof videoDimensions === 'string' && videoDimensions.trim()) {
+        const [wStr, hStr] = videoDimensions.trim().split('x');
+        const w = Number(wStr);
+        const h = Number(hStr);
+        const resTag =
+          Number.isFinite(w) && Number.isFinite(h)
+            ? w >= 3840 || h >= 3840
+              ? ' (4K UHD)'
+              : w >= 1920 || h >= 1920
+                ? ' (Full HD)'
+                : ''
+            : '';
+        const orientTag =
+          Number.isFinite(w) && Number.isFinite(h) && h > w ? ' Vertical portrait orientation.' : '';
+        videoNotes.push(`Resolution: ${videoDimensions.trim()}${resTag}.${orientTag}`);
+      }
+      if (String(targetFormat || '') === 'zip') {
+        videoNotes.push('The contributor is exporting this as a motion graphics/video template ZIP package.');
+      }
+    }
+    const userPrompt = isVideoMedia
+      ? `Video file: "${String(filename || 'clip.mp4')}". ${videoNotes.join(' ')} Extract commercial stock footage title, description, 35+ tags, contentType, and category as JSON.`
+      : `File: "${String(filename || 'image.jpg')}". ${
+          isVectorTarget
+            ? 'The contributor is exporting this asset as a vector file (EPS/AI/SVG/PDF). Include vector/illustration keywords where accurate.'
+            : isPsdTarget
+              ? 'The contributor is exporting this asset as a layered Photoshop PSD file/mockup. Include psd/template/mockup keywords where accurate.'
+              : ''
+        } Extract commercial stock title, description, 35+ tags, contentType, and category as JSON.`;
 
     if (providerId === 'gemini') {
       const effectiveKey =
@@ -228,7 +284,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...UA_HEADER },
           body: JSON.stringify({
-            systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+            systemInstruction: { parts: [{ text: activeSystemPrompt }] },
             contents: [
               {
                 parts: [
@@ -268,7 +324,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
           };
           const text = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
           const parsed = extractJsonFromText(text);
-          const normalized = normalizeMetadata(parsed, isVectorTarget);
+          const normalized = normalizeMetadata(parsed, isVectorTarget, isVideoMedia);
           return Response.json({ metadata: normalized, modelUsed: candidateModel });
         }
 
@@ -477,13 +533,13 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
             {
               role: 'user',
               content: [
-                { type: 'text', text: `${SYSTEM_PROMPT}\n\n${userPrompt}` },
+                { type: 'text', text: `${activeSystemPrompt}\n\n${userPrompt}` },
                 { type: 'image_url', image_url: imageUrlObj },
               ],
             },
           ]
         : [
-            { role: 'system', content: SYSTEM_PROMPT },
+            { role: 'system', content: activeSystemPrompt },
             {
               role: 'user',
               content: [
@@ -651,7 +707,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
     }
 
     const parsed = extractJsonFromText(content);
-    const normalized = normalizeMetadata(parsed, isVectorTarget);
+    const normalized = normalizeMetadata(parsed, isVectorTarget, isVideoMedia);
     return Response.json({ metadata: normalized, modelUsed: usedModel });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

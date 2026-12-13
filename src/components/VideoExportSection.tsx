@@ -1,0 +1,423 @@
+import { useMemo, useRef, useState } from 'react';
+import { FolderOpen, Film, Play, Square, Check, Trash2 } from 'lucide-react';
+import {
+  STOCK_VIDEO_PLATFORMS,
+  type StockPlatformId,
+} from '../utils/csvExporter';
+import {
+  extractVideoFolderName,
+  normalizeSelectedVideoFiles,
+  readDroppedVideoItems,
+  type DetectedVideoFile,
+} from '../utils/videoProcessor';
+import type { VideoTargetFormat } from '../lib/firebase';
+
+interface VideoExportSectionProps {
+  isSignedIn: boolean;
+  files: DetectedVideoFile[];
+  folderName: string;
+  selectedPlatforms: StockPlatformId[];
+  targetFormats: VideoTargetFormat[];
+  isProcessing: boolean;
+  canStart: boolean;
+  onRequireAuth: () => void;
+  onFilesSelected: (files: DetectedVideoFile[], folderName: string) => void;
+  onClearFiles: () => void;
+  onTogglePlatform: (id: StockPlatformId) => void;
+  onSelectAllPlatforms: () => void;
+  onToggleFormat: (fmt: VideoTargetFormat) => void;
+  onSelectAllFormats: () => void;
+  onStartBatch: () => void;
+  onStopBatch: () => void;
+}
+
+export const VIDEO_FORMAT_OPTIONS: Array<{ id: VideoTargetFormat; label: string }> = [
+  { id: 'original', label: 'Original' },
+  { id: 'mp4', label: '.mp4' },
+  { id: 'mov', label: '.mov' },
+  { id: 'webm', label: '.webm' },
+  { id: 'm4v', label: '.m4v' },
+  { id: 'avi', label: '.avi' },
+  { id: 'mkv', label: '.mkv' },
+  { id: 'zip', label: '.zip' },
+];
+
+const VIDEO_ACCEPT =
+  'video/*,.mp4,.mov,.webm,.m4v,.mkv,.avi,.ogv,.3gp,.3g2,.flv,.wmv,.mpeg,.mpg,.mts,.m2ts,.ts,.vob';
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function VideoExportSection({
+  isSignedIn,
+  files,
+  folderName,
+  selectedPlatforms,
+  targetFormats,
+  isProcessing,
+  canStart,
+  onRequireAuth,
+  onFilesSelected,
+  onClearFiles,
+  onTogglePlatform,
+  onSelectAllPlatforms,
+  onToggleFormat,
+  onSelectAllFormats,
+  onStartBatch,
+  onStopBatch,
+}: VideoExportSectionProps) {
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const filesInputRef = useRef<HTMLInputElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [previewLimit, setPreviewLimit] = useState(120);
+
+  const previews = useMemo(() => {
+    return files.slice(0, previewLimit).map((item) => {
+      const slashIdx = item.relativePath.lastIndexOf('/');
+      const folderPart = slashIdx > 0 ? item.relativePath.slice(0, slashIdx) : '';
+      const ext = item.file.name.split('.').pop()?.toUpperCase() || 'VID';
+      return {
+        relativePath: item.relativePath,
+        folderPart,
+        name: item.file.name,
+        ext: ext.slice(0, 5),
+        size: formatBytes(item.file.size),
+      };
+    });
+  }, [files, previewLimit]);
+
+  const handleFolderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = normalizeSelectedVideoFiles(Array.from(e.target.files || []));
+    if (picked.length > 0) {
+      onFilesSelected(picked, extractVideoFolderName(picked));
+    }
+    e.target.value = '';
+  };
+
+  const handleFilesChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = normalizeSelectedVideoFiles(Array.from(e.target.files || []));
+    if (picked.length > 0) {
+      onFilesSelected(picked, `Selected (${picked.length} videos)`);
+    }
+    e.target.value = '';
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (isProcessing) return;
+    if (!isSignedIn) {
+      onRequireAuth();
+      return;
+    }
+    const { files: dropped, folderName: name } = await readDroppedVideoItems(e.dataTransfer);
+    if (dropped.length > 0) {
+      onFilesSelected(dropped, name);
+    }
+  };
+
+  const handleOpenFolder = () => {
+    if (!isSignedIn) {
+      onRequireAuth();
+      return;
+    }
+    folderInputRef.current?.click();
+  };
+
+  const handleOpenFiles = () => {
+    if (!isSignedIn) {
+      onRequireAuth();
+      return;
+    }
+    filesInputRef.current?.click();
+  };
+
+  const formatSummary = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of files) {
+      const ext = (item.file.name.split('.').pop() || '').toUpperCase();
+      if (ext) counts.set(ext, (counts.get(ext) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([ext, count]) => `${count} ${ext}`)
+      .join(' · ');
+  }, [files]);
+
+  return (
+    <section id="video-workspace" className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+      {/* Left: Video Folder & Any-Format Video Dropzone */}
+      <div className="lg:col-span-5 surface-3d rounded-xl p-4 flex flex-col justify-between gap-2.5">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold text-white tracking-tight">2. Video Folder</h2>
+          <span className="text-[11px] text-zinc-500">Analyzes keyframes locally</span>
+        </div>
+
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isProcessing) setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleDrop}
+          className={`well-3d rounded-xl p-3 flex-1 flex flex-col justify-between border border-dashed transition-colors ${
+            isDragging
+              ? 'border-red-500 bg-red-950/20'
+              : 'border-zinc-800 hover:border-red-600/40'
+          }`}
+        >
+          {files.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-3">
+              <p className="text-xs font-medium text-zinc-300 mb-1">
+                Drop video folder or select MP4, MOV, WebM, MKV, AVI
+              </p>
+              <p className="text-[11px] text-zinc-500 mb-2.5">
+                Extracts motion keyframes automatically for all connected AI models
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={handleOpenFolder}
+                  className="btn-3d-red px-3 py-1.5 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>Select Folder</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={handleOpenFiles}
+                  className="btn-3d-dark px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  <span>Videos</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white truncate">{folderName}</p>
+                  <p className="text-[11px] text-red-400 font-mono tabular-nums">
+                    {files.length} total {formatSummary ? `· ${formatSummary}` : ''}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={handleOpenFolder}
+                    className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    Change
+                  </button>
+                  {!isProcessing && (
+                    <button
+                      type="button"
+                      onClick={onClearFiles}
+                      title="Clear selection"
+                      className="btn-3d-dark p-1.5 rounded-lg text-zinc-400 hover:text-red-400 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Lightweight file list without decoding 100 video elements up front */}
+              <div className="bg-black/45 border border-white/6 rounded-lg max-h-36 overflow-y-auto divide-y divide-white/5">
+                {previews.map((item) => (
+                  <div
+                    key={item.relativePath}
+                    className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-8 h-7 rounded border border-red-500/25 bg-red-950/30 text-red-300 font-mono text-[9px] font-bold flex items-center justify-center shrink-0">
+                        {item.ext}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-mono text-zinc-100 truncate" title={item.name}>
+                          {item.name}
+                        </p>
+                        {item.folderPart && (
+                          <p
+                            className="font-mono text-[10px] text-zinc-500 truncate"
+                            title={item.relativePath}
+                          >
+                            {item.folderPart}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <span className="text-zinc-500 font-mono tabular-nums shrink-0">
+                      {item.size}
+                    </span>
+                  </div>
+                ))}
+                {files.length > previews.length && (
+                  <div className="px-2 py-1.5 text-[11px] text-zinc-400 flex items-center justify-between font-mono">
+                    <span>+{files.length - previews.length} more videos queued</span>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewLimit((n) => n + 200)}
+                      className="text-red-400 hover:text-red-300 cursor-pointer"
+                    >
+                      Show more
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            accept={VIDEO_ACCEPT}
+            {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+            onChange={handleFolderChange}
+            className="hidden"
+          />
+          <input
+            ref={filesInputRef}
+            type="file"
+            multiple
+            accept={VIDEO_ACCEPT}
+            onChange={handleFilesChange}
+            className="hidden"
+          />
+        </div>
+      </div>
+
+      {/* Right: Video Stock Platforms, Video Filename Formats & Start */}
+      <div className="lg:col-span-7 surface-3d rounded-xl p-4 flex flex-col justify-between gap-3.5">
+        <div>
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <h2 className="text-sm font-bold text-white tracking-tight">
+              3. Video Platforms &amp; Formats
+            </h2>
+            <button
+              type="button"
+              onClick={onSelectAllPlatforms}
+              className="text-[11px] font-medium text-red-400 hover:text-red-300 cursor-pointer whitespace-nowrap"
+            >
+              Select All
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-1.5">
+            {STOCK_VIDEO_PLATFORMS.map((platform) => {
+              const active = selectedPlatforms.includes(platform.id);
+              return (
+                <button
+                  key={platform.id}
+                  type="button"
+                  title={`${platform.name} — ${platform.columnsSummary}`}
+                  onClick={() => onTogglePlatform(platform.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium text-left flex items-center justify-between gap-1.5 transition-all cursor-pointer ${
+                    active
+                      ? 'bg-red-600/20 border border-red-500/60 text-white'
+                      : 'well-3d text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <span className="truncate">{platform.name}</span>
+                  {active && <Check className="w-3 h-3 text-red-400 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="space-y-1.5 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-zinc-400">
+                  Video Filename Formats{' '}
+                  <span className="text-zinc-500">
+                    ({targetFormats.length} selected{targetFormats.length > 1 ? ' · 1 folder each' : ''})
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={onSelectAllFormats}
+                  className="text-[11px] font-medium text-red-400 hover:text-red-300 cursor-pointer whitespace-nowrap"
+                >
+                  {targetFormats.length === VIDEO_FORMAT_OPTIONS.length ? 'Original Only' : 'Select All'}
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {VIDEO_FORMAT_OPTIONS.map((opt) => {
+                  const active = targetFormats.includes(opt.id);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onToggleFormat(opt.id)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-red-600 text-white border border-red-400/40'
+                          : 'well-3d text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {active && targetFormats.length > 1 && <Check className="w-3 h-3 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {!isProcessing ? (
+              <button
+                type="button"
+                disabled={!canStart}
+                onClick={onStartBatch}
+                className="btn-3d-red py-2.5 px-5 rounded-xl text-xs sm:text-sm font-bold text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Start Video CSV ({files.length})</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onStopBatch}
+                className="btn-3d-dark py-2.5 px-5 rounded-xl text-xs sm:text-sm font-bold text-red-300 border-red-600/50 inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>Stop</span>
+              </button>
+            )}
+          </div>
+
+          <p
+            className={`text-[11px] ${
+              targetFormats.length > 1
+                ? 'text-emerald-300/90'
+                : targetFormats[0] === 'original'
+                  ? 'text-zinc-500'
+                  : 'text-amber-300/90'
+            }`}
+          >
+            {targetFormats.length > 1
+              ? `Multi-format video export (${targetFormats.length} formats): creates one dedicated folder per format inside the ZIP (${targetFormats
+                  .map((f) => (f === 'original' ? 'original' : f))
+                  .join(', ')}).`
+              : targetFormats[0] === 'original'
+                ? 'Keeps your exact uploaded video filenames in the CSV (supports .mp4, .mov, .webm, etc.).'
+                : `Rewrites CSV video filenames to .${targetFormats[0]} — use this when your stock portal uploads end in .${targetFormats[0]}.`}
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}

@@ -62,6 +62,51 @@ export const STOCK_PLATFORMS: StockPlatformInfo[] = [
   },
 ];
 
+export const STOCK_VIDEO_PLATFORMS: StockPlatformInfo[] = [
+  {
+    id: 'adobe_stock',
+    name: 'Adobe Stock',
+    fileSuffix: 'adobe_stock_video',
+    columnsSummary: 'Filename, Title, Keywords, Category, Releases (.mov / .mp4)',
+  },
+  {
+    id: 'shutterstock',
+    name: 'Shutterstock',
+    fileSuffix: 'shutterstock_video',
+    columnsSummary: 'Filename, Description, Keywords, Categories, Editorial, Mature Content',
+  },
+  {
+    id: 'istock',
+    name: 'iStock / Getty',
+    fileSuffix: 'istock_video',
+    columnsSummary: 'file name, created date, title, description, keywords',
+  },
+  {
+    id: 'freepik',
+    name: 'Freepik / Magnific',
+    fileSuffix: 'freepik_magnific_video',
+    columnsSummary: 'filename; title; keywords; prompt; model (.mp4 / .mov / .zip)',
+  },
+  {
+    id: 'vecteezy',
+    name: 'Vecteezy',
+    fileSuffix: 'vecteezy_video',
+    columnsSummary: 'Filename, Title, Description, Keywords, License',
+  },
+  {
+    id: 'dreamstime',
+    name: 'Dreamstime',
+    fileSuffix: 'dreamstime_video',
+    columnsSummary: 'Filename, Image Name, Description, Category 1..3, keywords, Licenses',
+  },
+  {
+    id: 'others',
+    name: 'Pond5 / General',
+    fileSuffix: 'pond5_general_video',
+    columnsSummary: 'originalfilename, title, description, keywords, editorial',
+  },
+];
+
 export interface ExtractedMetadataItem {
   id: string;
   originalFilename: string;
@@ -69,7 +114,7 @@ export interface ExtractedMetadataItem {
   title: string;
   description: string;
   tags: string[];
-  contentType: 'Photo' | 'Illustration' | 'Vector' | '3D Render';
+  contentType: 'Photo' | 'Illustration' | 'Vector' | '3D Render' | 'Video' | 'Animation';
   category: string;
   modelUsed: string;
   attempts: number;
@@ -204,6 +249,7 @@ interface PrecomputedCsvRow {
   fname: string;
   title200: string;
   title180: string;
+  title80: string;
   titleFull: string;
   freepikTitle100: string;
   desc300: string;
@@ -221,9 +267,10 @@ interface PrecomputedCsvRow {
 
 function precomputeCsvRows(
   items: ExtractedMetadataItem[],
-  targetFormat: TargetFormat
+  targetFormat: TargetFormat,
+  mediaMode: 'image' | 'video' = 'image'
 ): PrecomputedCsvRow[] {
-  const isVectorFormat = ['eps', 'ai', 'svg', 'pdf'].includes(targetFormat);
+  const isVectorFormat = mediaMode === 'image' && ['eps', 'ai', 'svg', 'pdf'].includes(targetFormat);
   const seenFilenames = new Set<string>();
   const rows: PrecomputedCsvRow[] = [];
 
@@ -243,6 +290,7 @@ function precomputeCsvRows(
       fname,
       title200: titleFull.slice(0, 200),
       title180: titleFull.slice(0, 180),
+      title80: titleFull.slice(0, 80),
       titleFull,
       freepikTitle100,
       desc300: descFull.slice(0, 300),
@@ -267,7 +315,8 @@ function precomputeCsvRows(
 
 function buildPlatformCsvFromPrecomputed(
   platformId: StockPlatformId,
-  precomputed: PrecomputedCsvRow[]
+  precomputed: PrecomputedCsvRow[],
+  mediaMode: 'image' | 'video' = 'image'
 ): string {
   const rows: string[] = [];
 
@@ -281,21 +330,30 @@ function buildPlatformCsvFromPrecomputed(
     }
 
     case 'shutterstock': {
-      rows.push(
-        toCsvRow([
-          'Filename',
-          'Description',
-          'Keywords',
-          'Categories',
-          'Editorial',
-          'Mature Content',
-          'Illustration',
-        ])
-      );
-      for (const r of precomputed) {
+      if (mediaMode === 'video') {
         rows.push(
-          toCsvRow([r.fname, r.desc200, r.tags50, r.shutterstockCat, 'no', 'no', r.isIllustration])
+          toCsvRow(['Filename', 'Description', 'Keywords', 'Categories', 'Editorial', 'Mature Content'])
         );
+        for (const r of precomputed) {
+          rows.push(toCsvRow([r.fname, r.desc200, r.tags50, r.shutterstockCat, 'no', 'no']));
+        }
+      } else {
+        rows.push(
+          toCsvRow([
+            'Filename',
+            'Description',
+            'Keywords',
+            'Categories',
+            'Editorial',
+            'Mature Content',
+            'Illustration',
+          ])
+        );
+        for (const r of precomputed) {
+          rows.push(
+            toCsvRow([r.fname, r.desc200, r.tags50, r.shutterstockCat, 'no', 'no', r.isIllustration])
+          );
+        }
       }
       break;
     }
@@ -382,11 +440,19 @@ function buildPlatformCsvFromPrecomputed(
 
     case 'others':
     default: {
-      rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'Content Type', 'Category']));
-      for (const r of precomputed) {
-        rows.push(
-          toCsvRow([r.fname, r.titleFull, r.descFull, r.tags50, r.finalContentType, r.rawCategory])
-        );
+      if (mediaMode === 'video') {
+        // Pond5 / General Video footage CSV format
+        rows.push(toCsvRow(['originalfilename', 'title', 'description', 'keywords', 'editorial']));
+        for (const r of precomputed) {
+          rows.push(toCsvRow([r.fname, r.title80, r.desc300, r.tags50, 'no']));
+        }
+      } else {
+        rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'Content Type', 'Category']));
+        for (const r of precomputed) {
+          rows.push(
+            toCsvRow([r.fname, r.titleFull, r.descFull, r.tags50, r.finalContentType, r.rawCategory])
+          );
+        }
       }
       break;
     }
@@ -398,9 +464,14 @@ function buildPlatformCsvFromPrecomputed(
 export function buildPlatformCsvContent(
   platformId: StockPlatformId,
   items: ExtractedMetadataItem[],
-  targetFormat: TargetFormat
+  targetFormat: TargetFormat,
+  mediaMode: 'image' | 'video' = 'image'
 ): string {
-  return buildPlatformCsvFromPrecomputed(platformId, precomputeCsvRows(items, targetFormat));
+  return buildPlatformCsvFromPrecomputed(
+    platformId,
+    precomputeCsvRows(items, targetFormat, mediaMode),
+    mediaMode
+  );
 }
 
 function triggerBlobDownload(filename: string, blob: Blob): void {
@@ -418,7 +489,8 @@ export async function downloadSelectedPlatformCsvs(
   platformIds: StockPlatformId[],
   items: ExtractedMetadataItem[],
   targetFormats: TargetFormat | TargetFormat[],
-  folderName: string
+  folderName: string,
+  mediaMode: 'image' | 'video' = 'image'
 ): Promise<{
   mode: 'single' | 'folder';
   downloadName: string;
@@ -426,12 +498,13 @@ export async function downloadSelectedPlatformCsvs(
   formatCount: number;
 }> {
   const safeBase =
-    (folderName || 'stock_batch')
+    (folderName || (mediaMode === 'video' ? 'video_stock_batch' : 'stock_batch'))
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, '_')
       .replace(/^_+|_+$/g, '')
-      .slice(0, 40) || 'stock_batch';
+      .slice(0, 40) || (mediaMode === 'video' ? 'video_stock_batch' : 'stock_batch');
 
+  const platformCatalog = mediaMode === 'video' ? STOCK_VIDEO_PLATFORMS : STOCK_PLATFORMS;
   const rawFormats = Array.isArray(targetFormats) ? targetFormats : [targetFormats];
   const uniqueFormats: TargetFormat[] = Array.from(
     new Set(rawFormats.length > 0 ? rawFormats : ['original'])
@@ -442,11 +515,11 @@ export async function downloadSelectedPlatformCsvs(
     const fmt = uniqueFormats[0];
     const pid = platformIds[0];
     const formatTag = fmt === 'original' ? '' : `_${fmt}`;
-    const info = STOCK_PLATFORMS.find((p) => p.id === pid);
+    const info = platformCatalog.find((p) => p.id === pid);
     const suffix = info?.fileSuffix ?? pid;
     const filename = `${safeBase}_${suffix}${formatTag}.csv`;
-    const precomputed = precomputeCsvRows(items, fmt);
-    const content = buildPlatformCsvFromPrecomputed(pid, precomputed);
+    const precomputed = precomputeCsvRows(items, fmt, mediaMode);
+    const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode);
     triggerBlobDownload(filename, new Blob([content], { type: 'text/csv;charset=utf-8;' }));
     return { mode: 'single', downloadName: filename, fileCount: 1, formatCount: 1 };
   }
@@ -456,14 +529,14 @@ export async function downloadSelectedPlatformCsvs(
   if (uniqueFormats.length === 1) {
     const fmt = uniqueFormats[0];
     const formatTag = fmt === 'original' ? '' : `_${fmt}`;
-    const precomputed = precomputeCsvRows(items, fmt);
+    const precomputed = precomputeCsvRows(items, fmt, mediaMode);
     const folderInsideZip = zip.folder(`${safeBase}_csvs${formatTag}`) || zip;
 
     for (const pid of platformIds) {
-      const info = STOCK_PLATFORMS.find((p) => p.id === pid);
+      const info = platformCatalog.find((p) => p.id === pid);
       const suffix = info?.fileSuffix ?? pid;
       const filename = `${safeBase}_${suffix}${formatTag}.csv`;
-      const content = buildPlatformCsvFromPrecomputed(pid, precomputed);
+      const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode);
       folderInsideZip.file(filename, content);
     }
 
@@ -485,13 +558,13 @@ export async function downloadSelectedPlatformCsvs(
     const formatFolderName = fmt === 'original' ? 'original' : fmt;
     const formatFolder = zip.folder(formatFolderName) || zip;
     const formatTag = fmt === 'original' ? '' : `_${fmt}`;
-    const precomputed = precomputeCsvRows(items, fmt);
+    const precomputed = precomputeCsvRows(items, fmt, mediaMode);
 
     for (const pid of platformIds) {
-      const info = STOCK_PLATFORMS.find((p) => p.id === pid);
+      const info = platformCatalog.find((p) => p.id === pid);
       const suffix = info?.fileSuffix ?? pid;
       const filename = `${safeBase}_${suffix}${formatTag}.csv`;
-      const content = buildPlatformCsvFromPrecomputed(pid, precomputed);
+      const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode);
       formatFolder.file(filename, content);
     }
   }

@@ -19,6 +19,7 @@ import type { LogEntry } from '../utils/batchRunner';
 import type { BatchRecord, TargetFormat } from '../lib/firebase';
 
 interface DashboardSectionProps {
+  mediaMode?: 'image' | 'video';
   totalFiles: number;
   processedCount: number;
   retriesCount: number;
@@ -44,6 +45,7 @@ interface DashboardSectionProps {
 }
 
 export function DashboardSection({
+  mediaMode = 'image',
   totalFiles,
   processedCount,
   retriesCount,
@@ -106,7 +108,9 @@ export function DashboardSection({
             </div>
             <div>
               <span className="text-zinc-500">Speed: </span>
-              <span className="text-red-400 font-semibold">{speedPerMin} img/min</span>
+              <span className="text-red-400 font-semibold">
+                {speedPerMin} {mediaMode === 'video' ? 'vid/min' : 'img/min'}
+              </span>
             </div>
             <div>
               <span className="text-zinc-500">Retries: </span>
@@ -239,7 +243,10 @@ export function DashboardSection({
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <span>
                   CSV filenames are set to <strong className="font-mono">.{primaryFormat}</strong>. If you uploaded{' '}
-                  <strong className="font-mono">.jpg/.png</strong> files on Adobe Stock, switch back to Original before exporting.
+                  <strong className="font-mono">
+                    {mediaMode === 'video' ? '.mp4/.mov' : '.jpg/.png'}
+                  </strong>{' '}
+                  files on Adobe Stock/portals, switch back to Original before exporting.
                 </span>
               </div>
               <button
@@ -301,7 +308,9 @@ export function DashboardSection({
                         />
                       </td>
                       <td className="py-1.5 px-3 text-zinc-300 whitespace-nowrap">
-                        {['eps', 'ai', 'svg', 'pdf'].includes(primaryFormat) && row.contentType === 'Photo'
+                        {mediaMode === 'image' &&
+                        ['eps', 'ai', 'svg', 'pdf'].includes(primaryFormat) &&
+                        row.contentType === 'Photo'
                           ? 'Vector'
                           : row.contentType}
                       </td>

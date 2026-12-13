@@ -51,8 +51,10 @@ export function normalizeSelectedFiles(rawFiles: File[]): DetectedImageFile[] {
     .sort((a, b) => a.relativePath.localeCompare(b.relativePath, undefined, { numeric: true }));
 }
 
-export async function readDroppedItems(
-  dataTransfer: DataTransfer
+export async function readDroppedFilesByPredicate(
+  dataTransfer: DataTransfer,
+  predicate: (file: File) => boolean,
+  fallbackNoun = 'images'
 ): Promise<{ files: DetectedImageFile[]; folderName: string }> {
   const items = Array.from(dataTransfer.items || []);
   const collected: DetectedImageFile[] = [];
@@ -64,7 +66,7 @@ export async function readDroppedItems(
       await new Promise<void>((resolve) => {
         fileEntry.file(
           (file) => {
-            if (isSupportedImageFile(file)) {
+            if (predicate(file)) {
               const rel = parentPath ? `${parentPath}/${file.name}` : file.name;
               collected.push({ file, relativePath: rel });
             }
@@ -108,7 +110,7 @@ export async function readDroppedItems(
       await readEntry(entry, '');
     }
   } else {
-    const rawFiles = Array.from(dataTransfer.files || []).filter(isSupportedImageFile);
+    const rawFiles = Array.from(dataTransfer.files || []).filter(predicate);
     for (const f of rawFiles) {
       collected.push({ file: f, relativePath: getRelativePath(f) });
     }
@@ -118,10 +120,22 @@ export async function readDroppedItems(
     a.relativePath.localeCompare(b.relativePath, undefined, { numeric: true })
   );
 
+  let folderName = rootFolderName;
+  if (!folderName) {
+    const nested = collected.find((item) => item.relativePath.includes('/'));
+    folderName = nested ? nested.relativePath.split('/')[0] : `Batch (${collected.length} ${fallbackNoun})`;
+  }
+
   return {
     files: collected,
-    folderName: rootFolderName || extractFolderName(collected),
+    folderName,
   };
+}
+
+export async function readDroppedItems(
+  dataTransfer: DataTransfer
+): Promise<{ files: DetectedImageFile[]; folderName: string }> {
+  return readDroppedFilesByPredicate(dataTransfer, isSupportedImageFile, 'images');
 }
 
 function loadImageElement(file: File): Promise<HTMLImageElement> {
