@@ -62,6 +62,23 @@ export const STOCK_PLATFORMS: StockPlatformInfo[] = [
   },
 ];
 
+export const AI_GENERATOR_MODELS = [
+  'Midjourney 6',
+  'Midjourney 5',
+  'Flux',
+  'Stable Diffusion XL',
+  'DALL-E',
+  'Ideogram',
+  'Leonardo',
+  'Google Imagen',
+  'Freepik Pikaso',
+] as const;
+
+export interface CsvExportOptions {
+  isGenerativeAi?: boolean;
+  aiGeneratorModel?: string;
+}
+
 export interface ExtractedMetadataItem {
   id: string;
   originalFilename: string;
@@ -71,6 +88,7 @@ export interface ExtractedMetadataItem {
   tags: string[];
   contentType: 'Photo' | 'Illustration' | 'Vector' | '3D Render';
   category: string;
+  prompt?: string;
   modelUsed: string;
   attempts: number;
 }
@@ -124,12 +142,30 @@ function toCsvRow(cells: Array<string | number>, delimiter = ','): string {
   return cells.map((cell) => escapeCsvCell(cell, delimiter)).join(delimiter);
 }
 
+function mergeAiTags(tags: string[], maxCount: number, isGenerativeAi?: boolean): string[] {
+  if (!isGenerativeAi) return tags.slice(0, maxCount);
+  const merged = [...tags];
+  for (const aiTag of ['ai generated', 'generative ai']) {
+    if (!merged.some((t) => t.toLowerCase() === aiTag)) {
+      if (merged.length < maxCount) {
+        merged.push(aiTag);
+      } else {
+        merged[maxCount - 1] = aiTag;
+      }
+    }
+  }
+  return merged.slice(0, maxCount);
+}
+
 export function buildPlatformCsvContent(
   platformId: StockPlatformId,
   items: ExtractedMetadataItem[],
-  targetFormat: TargetFormat
+  targetFormat: TargetFormat,
+  options: CsvExportOptions = {}
 ): string {
   const isVectorFormat = ['eps', 'ai', 'svg', 'pdf'].includes(targetFormat);
+  const isGenerativeAi = Boolean(options.isGenerativeAi);
+  const aiModelName = (options.aiGeneratorModel || 'Midjourney 6').trim();
   const rows: string[] = [];
 
   // Prevent duplicate Filename rows (e.g. from subfolders or preview+source pairs) that break portal matching
@@ -147,11 +183,12 @@ export function buildPlatformCsvContent(
       rows.push(toCsvRow(['Filename', 'Title', 'Keywords', 'Category', 'Releases']));
       for (const { item, fname } of uniqueItems) {
         const catId = ADOBE_CATEGORY_MAP[item.category] ?? 8;
+        const tags = mergeAiTags(item.tags, 49, isGenerativeAi);
         rows.push(
           toCsvRow([
             fname,
             item.title.slice(0, 200),
-            item.tags.slice(0, 49).join(', '),
+            tags.join(', '),
             catId,
             '',
           ])
@@ -174,14 +211,18 @@ export function buildPlatformCsvContent(
       );
       for (const { item, fname } of uniqueItems) {
         const isIllus =
-          isVectorFormat || item.contentType === 'Vector' || item.contentType === 'Illustration'
+          isGenerativeAi ||
+          isVectorFormat ||
+          item.contentType === 'Vector' ||
+          item.contentType === 'Illustration'
             ? 'yes'
             : 'no';
+        const tags = mergeAiTags(item.tags, 50, isGenerativeAi);
         rows.push(
           toCsvRow([
             fname,
             item.title.slice(0, 200),
-            item.tags.slice(0, 50).join(', '),
+            tags.join(', '),
             item.category,
             'no',
             'no',
@@ -195,12 +236,13 @@ export function buildPlatformCsvContent(
     case 'istock': {
       rows.push(toCsvRow(['file name', 'title', 'description', 'keywords', 'country']));
       for (const { item, fname } of uniqueItems) {
+        const tags = mergeAiTags(item.tags, 45, isGenerativeAi);
         rows.push(
           toCsvRow([
             fname,
             item.title.slice(0, 200),
             item.description.slice(0, 300),
-            item.tags.slice(0, 45).join(','),
+            tags.join(','),
             '',
           ])
         );
@@ -211,14 +253,19 @@ export function buildPlatformCsvContent(
     case 'freepik': {
       rows.push(toCsvRow(['File name', 'Title', 'Keywords', 'Prompt', 'Model'], ';'));
       for (const { item, fname } of uniqueItems) {
+        const tags = mergeAiTags(item.tags, 50, isGenerativeAi);
+        const promptValue = isGenerativeAi
+          ? (item.prompt || item.description || item.title).slice(0, 300)
+          : '';
+        const modelValue = isGenerativeAi ? aiModelName : '';
         rows.push(
           toCsvRow(
             [
               fname,
               item.title.slice(0, 200),
-              item.tags.slice(0, 50).join(', '),
-              '',
-              '',
+              tags.join(', '),
+              promptValue,
+              modelValue,
             ],
             ';'
           )
@@ -230,12 +277,13 @@ export function buildPlatformCsvContent(
     case 'vecteezy': {
       rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'License']));
       for (const { item, fname } of uniqueItems) {
+        const tags = mergeAiTags(item.tags, 45, isGenerativeAi);
         rows.push(
           toCsvRow([
             fname,
             item.title.slice(0, 200),
             item.description.slice(0, 300),
-            item.tags.slice(0, 45).join(', '),
+            tags.join(', '),
             'Free',
           ])
         );
@@ -256,6 +304,7 @@ export function buildPlatformCsvContent(
         ])
       );
       for (const { item, fname } of uniqueItems) {
+        const tags = mergeAiTags(item.tags, 50, isGenerativeAi);
         rows.push(
           toCsvRow([
             fname,
@@ -264,7 +313,7 @@ export function buildPlatformCsvContent(
             item.category,
             '',
             '',
-            item.tags.slice(0, 50).join(', '),
+            tags.join(', '),
           ])
         );
       }
@@ -273,17 +322,29 @@ export function buildPlatformCsvContent(
 
     case 'others':
     default: {
-      rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'Content Type', 'Category']));
+      rows.push(
+        toCsvRow([
+          'Filename',
+          'Title',
+          'Description',
+          'Keywords',
+          'Content Type',
+          'Category',
+          'Generative AI',
+        ])
+      );
       for (const { item, fname } of uniqueItems) {
         const finalType = isVectorFormat ? 'Vector' : item.contentType;
+        const tags = mergeAiTags(item.tags, 50, isGenerativeAi);
         rows.push(
           toCsvRow([
             fname,
             item.title,
             item.description,
-            item.tags.join(', '),
+            tags.join(', '),
             finalType,
             item.category,
+            isGenerativeAi ? 'Yes' : 'No',
           ])
         );
       }
@@ -309,7 +370,8 @@ export async function downloadSelectedPlatformCsvs(
   platformIds: StockPlatformId[],
   items: ExtractedMetadataItem[],
   targetFormat: TargetFormat,
-  folderName: string
+  folderName: string,
+  options: CsvExportOptions = {}
 ): Promise<{ mode: 'single' | 'folder'; downloadName: string; fileCount: number }> {
   const safeBase =
     (folderName || 'stock_batch')
@@ -319,13 +381,14 @@ export async function downloadSelectedPlatformCsvs(
       .slice(0, 40) || 'stock_batch';
 
   const formatTag = targetFormat === 'original' ? '' : `_${targetFormat}`;
+  const aiTag = options.isGenerativeAi ? '_ai' : '';
 
   if (platformIds.length === 1) {
     const pid = platformIds[0];
     const info = STOCK_PLATFORMS.find((p) => p.id === pid);
     const suffix = info?.fileSuffix ?? pid;
-    const filename = `${safeBase}_${suffix}${formatTag}.csv`;
-    const content = buildPlatformCsvContent(pid, items, targetFormat);
+    const filename = `${safeBase}_${suffix}${formatTag}${aiTag}.csv`;
+    const content = buildPlatformCsvContent(pid, items, targetFormat, options);
     triggerBlobDownload(filename, new Blob([content], { type: 'text/csv;charset=utf-8;' }));
     return { mode: 'single', downloadName: filename, fileCount: 1 };
   }
@@ -336,13 +399,13 @@ export async function downloadSelectedPlatformCsvs(
   for (const pid of platformIds) {
     const info = STOCK_PLATFORMS.find((p) => p.id === pid);
     const suffix = info?.fileSuffix ?? pid;
-    const filename = `${safeBase}_${suffix}${formatTag}.csv`;
-    const content = buildPlatformCsvContent(pid, items, targetFormat);
+    const filename = `${safeBase}_${suffix}${formatTag}${aiTag}.csv`;
+    const content = buildPlatformCsvContent(pid, items, targetFormat, options);
     folderInsideZip.file(filename, content);
   }
 
   const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
-  const zipFilename = `${safeBase}_csvs${formatTag}.zip`;
+  const zipFilename = `${safeBase}_csvs${formatTag}${aiTag}.zip`;
   triggerBlobDownload(zipFilename, zipBlob);
 
   return { mode: 'folder', downloadName: zipFilename, fileCount: platformIds.length };

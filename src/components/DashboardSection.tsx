@@ -9,6 +9,7 @@ import {
   Shield,
   RotateCcw,
   AlertTriangle,
+  Sparkles,
 } from 'lucide-react';
 import {
   resolveCsvFilename,
@@ -30,6 +31,7 @@ interface DashboardSectionProps {
   logs: LogEntry[];
   results: ExtractedMetadataItem[];
   targetFormat: TargetFormat;
+  isGenerativeAi: boolean;
   selectedPlatforms: StockPlatformId[];
   recentBatches: BatchRecord[];
   onTargetFormatChange: (fmt: TargetFormat) => void;
@@ -55,6 +57,7 @@ export function DashboardSection({
   logs,
   results,
   targetFormat,
+  isGenerativeAi,
   selectedPlatforms,
   recentBatches,
   onTargetFormatChange,
@@ -212,9 +215,15 @@ export function DashboardSection({
       {results.length > 0 && (
         <div className="surface-3d rounded-xl p-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2 flex-wrap">
               <FileSpreadsheet className="w-4 h-4 text-red-400" />
               <h3 className="text-sm font-bold text-white">Results ({results.length})</h3>
+              {isGenerativeAi && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-600/20 border border-red-500/40 text-[10px] font-semibold text-red-200">
+                  <Sparkles className="w-2.5 h-2.5 text-red-400" />
+                  Generative AI
+                </span>
+              )}
             </div>
 
             <div className="relative w-full sm:w-60">
@@ -228,6 +237,16 @@ export function DashboardSection({
               />
             </div>
           </div>
+
+          {isGenerativeAi && selectedPlatforms.includes('adobe_stock') && (
+            <div className="mb-3 rounded-lg px-3 py-2 bg-red-950/30 border border-red-500/30 flex items-center gap-2 text-[11px] text-zinc-200">
+              <Sparkles className="w-3.5 h-3.5 text-red-400 shrink-0" />
+              <span>
+                Generative AI CSV ready (Freepik Prompt/Model &amp; AI tags included). On Adobe Stock, select your files after CSV import and check{' '}
+                <strong className="text-white">&ldquo;Created using generative AI tools&rdquo;</strong> in the submission panel.
+              </span>
+            </div>
+          )}
 
           {targetFormat !== 'original' && (
             <div className="mb-3 rounded-lg px-3 py-2 bg-amber-950/35 border border-amber-600/35 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">

@@ -56,13 +56,19 @@ interface ExtractedPayload {
   tags: string[];
   contentType: 'Photo' | 'Illustration' | 'Vector' | '3D Render';
   category: string;
+  prompt?: string;
 }
 
-function normalizeMetadata(raw: unknown, isVectorTarget: boolean): ExtractedPayload {
+function normalizeMetadata(
+  raw: unknown,
+  isVectorTarget: boolean,
+  isGenerativeAi = false
+): ExtractedPayload {
   const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
 
   const rawTitle = typeof obj.title === 'string' ? obj.title.trim() : '';
   const rawDesc = typeof obj.description === 'string' ? obj.description.trim() : '';
+  const rawPrompt = typeof obj.prompt === 'string' ? obj.prompt.trim() : '';
   let rawTags: string[] = [];
 
   if (Array.isArray(obj.tags)) {
@@ -80,7 +86,17 @@ function normalizeMetadata(raw: unknown, isVectorTarget: boolean): ExtractedPayl
         .map((t) => t.replace(/^#+/, '').replace(/["'\n\r]/g, '').trim())
         .filter((t) => t.length >= 2 && t.length <= 40)
     )
-  ).slice(0, 48);
+  );
+
+  if (isGenerativeAi) {
+    for (const aiTag of ['ai generated', 'generative ai']) {
+      if (!dedupedTags.includes(aiTag)) {
+        dedupedTags.push(aiTag);
+      }
+    }
+  }
+
+  const finalTags = dedupedTags.slice(0, 48);
 
   const validTypes = ['Photo', 'Illustration', 'Vector', '3D Render'] as const;
   let contentType: ExtractedPayload['contentType'] = 'Photo';
@@ -98,17 +114,21 @@ function normalizeMetadata(raw: unknown, isVectorTarget: boolean): ExtractedPayl
   const description = (rawDesc || rawTitle).replace(/[\r\n]+/g, ' ').slice(0, 300);
   const category =
     typeof obj.category === 'string' && obj.category.trim() ? obj.category.trim() : 'Backgrounds';
+  const prompt = isGenerativeAi
+    ? (rawPrompt || description || title).replace(/[\r\n]+/g, ' ').slice(0, 300)
+    : undefined;
 
-  if (!title || dedupedTags.length < 3) {
+  if (!title || finalTags.length < 3) {
     throw new Error('Incomplete metadata returned by model');
   }
 
   return {
     title,
     description,
-    tags: dedupedTags,
+    tags: finalTags,
     contentType,
     category,
+    ...(prompt ? { prompt } : {}),
   };
 }
 
@@ -163,6 +183,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       mimeType?: string;
       filename?: string;
       targetFormat?: string;
+      isGenerativeAi?: boolean;
     };
 
     const {
@@ -175,12 +196,14 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       mimeType,
       filename,
       targetFormat,
+      isGenerativeAi,
     } = body;
 
     if (!imageBase64 || typeof imageBase64 !== 'string') {
       return Response.json({ error: 'Missing image payload', retryable: false }, { status: 400 });
     }
 
+    const genAiMode = Boolean(isGenerativeAi);
     const isVectorTarget = ['eps', 'ai', 'svg', 'pdf'].includes(String(targetFormat || 'original'));
     const isPsdTarget = String(targetFormat || 'original') === 'psd';
     const safeMime =
@@ -191,7 +214,11 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
         : isPsdTarget
           ? 'The contributor is exporting this asset as a layered Photoshop PSD file/mockup. Include psd/template/mockup keywords where accurate.'
           : ''
-    } Extract commercial stock title, description, 35+ tags, contentType, and category as JSON.`;
+    } ${
+      genAiMode
+        ? 'This is Generative AI content. Do NOT mention real camera models, brand names, or artist names. Include "ai generated" and "generative ai" in tags, and also include a clean "prompt" string (80-220 chars, descriptive text-to-image prompt without --ar/--v parameters) in the JSON.'
+        : ''
+    } Extract commercial stock title, description, 35+ tags, contentType, and category${genAiMode ? ', plus prompt' : ''} as JSON.`;
 
     if (providerId === 'gemini') {
       const effectiveKey =
@@ -249,6 +276,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
                   tags: { type: 'ARRAY', items: { type: 'STRING' } },
                   contentType: { type: 'STRING' },
                   category: { type: 'STRING' },
+                  ...(genAiMode ? { prompt: { type: 'STRING' } } : {}),
                 },
                 required: ['title', 'description', 'tags', 'contentType', 'category'],
               },
@@ -265,7 +293,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
           };
           const text = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
           const parsed = extractJsonFromText(text);
-          const normalized = normalizeMetadata(parsed, isVectorTarget);
+          const normalized = normalizeMetadata(parsed, isVectorTarget, genAiMode);
           return Response.json({ metadata: normalized, modelUsed: candidateModel });
         }
 
@@ -450,7 +478,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
     }
 
     const parsed = extractJsonFromText(content);
-    const normalized = normalizeMetadata(parsed, isVectorTarget);
+    const normalized = normalizeMetadata(parsed, isVectorTarget, genAiMode);
     return Response.json({ metadata: normalized, modelUsed: usedModel });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

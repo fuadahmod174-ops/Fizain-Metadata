@@ -52,6 +52,8 @@ function WorkspaceApp() {
     'freepik',
   ]);
   const [targetFormat, setTargetFormat] = useState<TargetFormat>('original');
+  const [isGenerativeAi, setIsGenerativeAi] = useState(false);
+  const [aiGeneratorModel, setAiGeneratorModel] = useState('Midjourney 6');
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [batchTotalFiles, setBatchTotalFiles] = useState(0);
@@ -364,7 +366,8 @@ function WorkspaceApp() {
       selectedPlatforms,
       itemsToExport,
       targetFormat,
-      folderName
+      folderName,
+      { isGenerativeAi, aiGeneratorModel }
     );
 
     showToast(
@@ -426,6 +429,7 @@ function WorkspaceApp() {
         keys: connectedKeys,
         useServerGeminiFallback: hasServerGeminiKey && useServerFallback,
         targetFormat,
+        isGenerativeAi,
         signal: controller.signal,
         callbacks: {
           onLog: (entry) => {
@@ -627,6 +631,8 @@ function WorkspaceApp() {
           folderName={folderName}
           selectedPlatforms={selectedPlatforms}
           targetFormat={targetFormat}
+          isGenerativeAi={isGenerativeAi}
+          aiGeneratorModel={aiGeneratorModel}
           isProcessing={isProcessing}
           canStart={canStart}
           onRequireAuth={() => void handleDirectGoogleLogin()}
@@ -638,6 +644,8 @@ function WorkspaceApp() {
           onTogglePlatform={handleTogglePlatform}
           onSelectAllPlatforms={handleSelectAllPlatforms}
           onTargetFormatChange={setTargetFormat}
+          onGenerativeAiChange={setIsGenerativeAi}
+          onAiGeneratorModelChange={setAiGeneratorModel}
           onStartBatch={handleStartBatch}
           onStopBatch={handleStopBatch}
         />
@@ -654,6 +662,7 @@ function WorkspaceApp() {
           logs={logs}
           results={results}
           targetFormat={targetFormat}
+          isGenerativeAi={isGenerativeAi}
           selectedPlatforms={selectedPlatforms}
           recentBatches={recentBatches}
           onTargetFormatChange={setTargetFormat}
