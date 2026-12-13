@@ -129,10 +129,45 @@ function cleanKeywords(tags: string[], maxCount: number): string[] {
   return Array.from(
     new Set(
       tags
-        .map((t) => cleanSingleLine(t).replace(/,/g, ''))
-        .filter(Boolean)
+        .map((t) =>
+          cleanSingleLine(t)
+            .replace(/[,;"#<>|]+/g, '')
+            .trim()
+        )
+        .filter((t) => t.length >= 2 && t.length <= 40)
     )
   ).slice(0, maxCount);
+}
+
+function cleanFreepikTitle(value: string | undefined): string {
+  const cleaned = cleanSingleLine(value)
+    .replace(/[,;"#<>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return 'Commercial stock visual';
+  if (cleaned.length <= 100) return cleaned.length >= 5 ? cleaned : `${cleaned} asset`;
+  const cut = cleaned.slice(0, 100);
+  const lastSpace = cut.lastIndexOf(' ');
+  const trimmed = (lastSpace >= 50 ? cut.slice(0, lastSpace) : cut).trim();
+  return trimmed.length >= 5 ? trimmed : cut.trim();
+}
+
+function buildFreepikKeywords(tags: string[], titleFallback: string, categoryFallback: string): string {
+  const base = cleanKeywords(tags, 50);
+  if (base.length < 5) {
+    const extras = `${titleFallback} ${categoryFallback} design commercial stock`
+      .toLowerCase()
+      .split(/\s+/)
+      .map((w) => w.replace(/[^a-z0-9-]/g, '').trim())
+      .filter((w) => w.length >= 3 && w.length <= 30);
+    for (const w of extras) {
+      if (!base.includes(w)) {
+        base.push(w);
+        if (base.length >= 5) break;
+      }
+    }
+  }
+  return base.slice(0, 50).join(', ');
 }
 
 export function convertFilenameExtension(filename: string, targetFormat: TargetFormat): string {
@@ -147,7 +182,9 @@ export function resolveCsvFilename(
   targetFormat: TargetFormat
 ): string {
   const custom = item.customFilename?.trim();
-  if (custom) return custom;
+  if (custom) {
+    return targetFormat === 'original' ? custom : convertFilenameExtension(custom, targetFormat);
+  }
   return convertFilenameExtension(item.originalFilename, targetFormat);
 }
 
@@ -168,11 +205,13 @@ interface PrecomputedCsvRow {
   title200: string;
   title180: string;
   titleFull: string;
+  freepikTitle100: string;
   desc300: string;
   desc200: string;
   descFull: string;
   tags49: string;
   tags50: string;
+  freepikTags: string;
   adobeCatId: number;
   shutterstockCat: string;
   rawCategory: string;
@@ -198,17 +237,20 @@ function precomputeCsvRows(
     const rawCategory = cleanSingleLine(item.category);
     const catKey = rawCategory.toLowerCase();
     const cleaned50 = cleanKeywords(item.tags, 50);
+    const freepikTitle100 = cleanFreepikTitle(titleFull);
 
     rows.push({
       fname,
       title200: titleFull.slice(0, 200),
       title180: titleFull.slice(0, 180),
       titleFull,
+      freepikTitle100,
       desc300: descFull.slice(0, 300),
       desc200: descFull.slice(0, 200),
       descFull,
       tags49: cleaned50.slice(0, 49).join(', '),
       tags50: cleaned50.join(', '),
+      freepikTags: buildFreepikKeywords(item.tags, freepikTitle100, rawCategory),
       adobeCatId: ADOBE_CATEGORY_MAP[catKey] ?? 8,
       shutterstockCat: SHUTTERSTOCK_CATEGORY_MAP[catKey] ?? 'Miscellaneous',
       rawCategory,
@@ -278,10 +320,10 @@ function buildPlatformCsvFromPrecomputed(
     }
 
     case 'freepik': {
-      // Freepik / Magnific Contributor requires semicolon-delimited columns with lowercase `filename` header
+      // Freepik / Magnific Contributor: semicolon-delimited, lowercase `filename` header, <=100-char clean title, 5..50 keywords
       rows.push(toCsvRow(['filename', 'title', 'keywords', 'prompt', 'model'], ';'));
       for (const r of precomputed) {
-        rows.push(toCsvRow([r.fname, r.title200, r.tags50, '', ''], ';'));
+        rows.push(toCsvRow([r.fname, r.freepikTitle100, r.freepikTags, '', ''], ';'));
       }
       break;
     }
@@ -375,9 +417,14 @@ function triggerBlobDownload(filename: string, blob: Blob): void {
 export async function downloadSelectedPlatformCsvs(
   platformIds: StockPlatformId[],
   items: ExtractedMetadataItem[],
-  targetFormat: TargetFormat,
+  targetFormats: TargetFormat | TargetFormat[],
   folderName: string
-): Promise<{ mode: 'single' | 'folder'; downloadName: string; fileCount: number }> {
+): Promise<{
+  mode: 'single' | 'folder';
+  downloadName: string;
+  fileCount: number;
+  formatCount: number;
+}> {
   const safeBase =
     (folderName || 'stock_batch')
       .toLowerCase()
@@ -385,34 +432,78 @@ export async function downloadSelectedPlatformCsvs(
       .replace(/^_+|_+$/g, '')
       .slice(0, 40) || 'stock_batch';
 
-  const formatTag = targetFormat === 'original' ? '' : `_${targetFormat}`;
-  const precomputed = precomputeCsvRows(items, targetFormat);
+  const rawFormats = Array.isArray(targetFormats) ? targetFormats : [targetFormats];
+  const uniqueFormats: TargetFormat[] = Array.from(
+    new Set(rawFormats.length > 0 ? rawFormats : ['original'])
+  );
 
-  if (platformIds.length === 1) {
+  // Single format + single platform -> direct .csv download
+  if (uniqueFormats.length === 1 && platformIds.length === 1) {
+    const fmt = uniqueFormats[0];
     const pid = platformIds[0];
+    const formatTag = fmt === 'original' ? '' : `_${fmt}`;
     const info = STOCK_PLATFORMS.find((p) => p.id === pid);
     const suffix = info?.fileSuffix ?? pid;
     const filename = `${safeBase}_${suffix}${formatTag}.csv`;
+    const precomputed = precomputeCsvRows(items, fmt);
     const content = buildPlatformCsvFromPrecomputed(pid, precomputed);
     triggerBlobDownload(filename, new Blob([content], { type: 'text/csv;charset=utf-8;' }));
-    return { mode: 'single', downloadName: filename, fileCount: 1 };
+    return { mode: 'single', downloadName: filename, fileCount: 1, formatCount: 1 };
   }
 
   const zip = new JSZip();
-  const folderInsideZip = zip.folder(`${safeBase}_csvs`) || zip;
 
-  for (const pid of platformIds) {
-    const info = STOCK_PLATFORMS.find((p) => p.id === pid);
-    const suffix = info?.fileSuffix ?? pid;
-    const filename = `${safeBase}_${suffix}${formatTag}.csv`;
-    const content = buildPlatformCsvFromPrecomputed(pid, precomputed);
-    folderInsideZip.file(filename, content);
+  if (uniqueFormats.length === 1) {
+    const fmt = uniqueFormats[0];
+    const formatTag = fmt === 'original' ? '' : `_${fmt}`;
+    const precomputed = precomputeCsvRows(items, fmt);
+    const folderInsideZip = zip.folder(`${safeBase}_csvs${formatTag}`) || zip;
+
+    for (const pid of platformIds) {
+      const info = STOCK_PLATFORMS.find((p) => p.id === pid);
+      const suffix = info?.fileSuffix ?? pid;
+      const filename = `${safeBase}_${suffix}${formatTag}.csv`;
+      const content = buildPlatformCsvFromPrecomputed(pid, precomputed);
+      folderInsideZip.file(filename, content);
+    }
+
+    // STORE skips heavy main-thread JS DEFLATE compression so multi-CSV ZIP downloads are instantaneous
+    const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+    const zipFilename = `${safeBase}_csvs${formatTag}.zip`;
+    triggerBlobDownload(zipFilename, zipBlob);
+
+    return {
+      mode: 'folder',
+      downloadName: zipFilename,
+      fileCount: platformIds.length,
+      formatCount: 1,
+    };
   }
 
-  // STORE skips heavy main-thread JS DEFLATE compression so multi-CSV ZIP downloads are instantaneous
+  // Multiple filename formats -> create one dedicated folder per format inside the ZIP
+  for (const fmt of uniqueFormats) {
+    const formatFolderName = fmt === 'original' ? 'original' : fmt;
+    const formatFolder = zip.folder(formatFolderName) || zip;
+    const formatTag = fmt === 'original' ? '' : `_${fmt}`;
+    const precomputed = precomputeCsvRows(items, fmt);
+
+    for (const pid of platformIds) {
+      const info = STOCK_PLATFORMS.find((p) => p.id === pid);
+      const suffix = info?.fileSuffix ?? pid;
+      const filename = `${safeBase}_${suffix}${formatTag}.csv`;
+      const content = buildPlatformCsvFromPrecomputed(pid, precomputed);
+      formatFolder.file(filename, content);
+    }
+  }
+
   const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-  const zipFilename = `${safeBase}_csvs${formatTag}.zip`;
+  const zipFilename = `${safeBase}_csvs_${uniqueFormats.length}_formats.zip`;
   triggerBlobDownload(zipFilename, zipBlob);
 
-  return { mode: 'folder', downloadName: zipFilename, fileCount: platformIds.length };
+  return {
+    mode: 'folder',
+    downloadName: zipFilename,
+    fileCount: platformIds.length * uniqueFormats.length,
+    formatCount: uniqueFormats.length,
+  };
 }

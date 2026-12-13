@@ -29,10 +29,10 @@ interface DashboardSectionProps {
   autoCleanSeconds: number | null;
   logs: LogEntry[];
   results: ExtractedMetadataItem[];
-  targetFormat: TargetFormat;
+  targetFormats: TargetFormat[];
   selectedPlatforms: StockPlatformId[];
   recentBatches: BatchRecord[];
-  onTargetFormatChange: (fmt: TargetFormat) => void;
+  onResetToOriginalFormat: () => void;
   onUpdateItemFilename: (id: string, newFilename: string) => void;
   onUpdateItemTitle: (id: string, newTitle: string) => void;
   onRemoveResultItem: (id: string) => void;
@@ -54,10 +54,10 @@ export function DashboardSection({
   autoCleanSeconds,
   logs,
   results,
-  targetFormat,
+  targetFormats,
   selectedPlatforms,
   recentBatches,
-  onTargetFormatChange,
+  onResetToOriginalFormat,
   onUpdateItemFilename,
   onUpdateItemTitle,
   onRemoveResultItem,
@@ -76,11 +76,13 @@ export function DashboardSection({
       ? Math.round((processedCount / elapsedSeconds) * 60)
       : 0;
 
+  const primaryFormat: TargetFormat = targetFormats[0] ?? 'original';
+
   const filteredResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return results;
     return results.filter((r) => {
-      const csvName = resolveCsvFilename(r, targetFormat).toLowerCase();
+      const csvName = resolveCsvFilename(r, primaryFormat).toLowerCase();
       return (
         csvName.includes(q) ||
         r.originalFilename.toLowerCase().includes(q) ||
@@ -88,7 +90,7 @@ export function DashboardSection({
         r.tags.some((t) => t.includes(q))
       );
     });
-  }, [results, searchQuery, targetFormat]);
+  }, [results, searchQuery, primaryFormat]);
 
   return (
     <section id="dashboard" className="space-y-4">
@@ -146,15 +148,17 @@ export function DashboardSection({
 
             <button
               type="button"
-              disabled={results.length === 0 || selectedPlatforms.length === 0}
+              disabled={results.length === 0 || selectedPlatforms.length === 0 || targetFormats.length === 0}
               onClick={onDownloadCsvs}
               className="btn-3d-red py-2 px-4 rounded-lg text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>
-                {selectedPlatforms.length > 1
-                  ? `Download Folder (${selectedPlatforms.length} CSVs)`
-                  : `Export CSV (${results.length} rows)`}
+                {targetFormats.length > 1
+                  ? `Download ${targetFormats.length} Format Folders (${targetFormats.length * selectedPlatforms.length} CSVs)`
+                  : selectedPlatforms.length > 1
+                    ? `Download Folder (${selectedPlatforms.length} CSVs)`
+                    : `Export CSV (${results.length} rows)`}
               </span>
             </button>
           </div>
@@ -229,22 +233,36 @@ export function DashboardSection({
             </div>
           </div>
 
-          {targetFormat !== 'original' && (
+          {targetFormats.length === 1 && primaryFormat !== 'original' && (
             <div className="mb-3 rounded-lg px-3 py-2 bg-amber-950/35 border border-amber-600/35 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <span>
-                  CSV filenames are set to <strong className="font-mono">.{targetFormat}</strong>. If you uploaded{' '}
+                  CSV filenames are set to <strong className="font-mono">.{primaryFormat}</strong>. If you uploaded{' '}
                   <strong className="font-mono">.jpg/.png</strong> files on Adobe Stock, switch back to Original before exporting.
                 </span>
               </div>
               <button
                 type="button"
-                onClick={() => onTargetFormatChange('original')}
+                onClick={onResetToOriginalFormat}
                 className="btn-3d-dark px-2.5 py-1 rounded text-[11px] font-semibold text-white cursor-pointer shrink-0"
               >
                 Use Original Filenames
               </button>
+            </div>
+          )}
+
+          {targetFormats.length > 1 && (
+            <div className="mb-3 rounded-lg px-3 py-2 bg-emerald-950/30 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-200">
+              <span>
+                Exporting <strong className="font-semibold">{targetFormats.length} separate format folders</strong> inside ZIP:{' '}
+                <span className="font-mono">
+                  {targetFormats.map((f) => (f === 'original' ? 'original/' : `${f}/`)).join(' · ')}
+                </span>
+              </span>
+              <span className="text-zinc-400">
+                Table previewing: <strong className="font-mono text-zinc-200">{primaryFormat === 'original' ? 'Original' : `.${primaryFormat}`}</strong>
+              </span>
             </div>
           )}
 
@@ -262,10 +280,7 @@ export function DashboardSection({
               </thead>
               <tbody className="divide-y divide-white/5 text-xs">
                 {filteredResults.slice(0, visibleLimit).map((row) => {
-                  const csvFilename =
-                    row.customFilename !== undefined
-                      ? row.customFilename
-                      : resolveCsvFilename(row, targetFormat);
+                  const csvFilename = resolveCsvFilename(row, primaryFormat);
                   return (
                     <tr key={row.id} className="hover:bg-white/[0.02]">
                       <td className="py-1 px-2 min-w-[200px] max-w-[260px]">
@@ -286,7 +301,7 @@ export function DashboardSection({
                         />
                       </td>
                       <td className="py-1.5 px-3 text-zinc-300 whitespace-nowrap">
-                        {['eps', 'ai', 'svg', 'pdf'].includes(targetFormat) && row.contentType === 'Photo'
+                        {['eps', 'ai', 'svg', 'pdf'].includes(primaryFormat) && row.contentType === 'Photo'
                           ? 'Vector'
                           : row.contentType}
                       </td>

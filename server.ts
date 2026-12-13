@@ -91,9 +91,9 @@ function extractErrorMessage(rawText: string, fallbackStatus: string): string {
   return rawText.slice(0, 200) || fallbackStatus;
 }
 
-const SYSTEM_PROMPT = `You are an expert microstock SEO metadata specialist for Adobe Stock, Shutterstock, iStock, and Freepik.
+const SYSTEM_PROMPT = `You are an expert microstock SEO metadata specialist for Adobe Stock, Shutterstock, iStock, and Freepik / Magnific.
 Analyze the provided image and return strictly valid JSON with:
-- "title": Clear, descriptive commercial stock title (50 to 150 characters, no special quotes or brand names).
+- "title": Clear, descriptive commercial stock title (40 to 95 characters, no commas, semicolons, quotes, hashtags, or brand names).
 - "description": Detailed, natural commercial description (1 to 2 sentences, 90 to 200 characters).
 - "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock keywords ordered by importance (no duplicates, no hashtags).
 - "contentType": Exactly one of "Photo", "Illustration", "Vector", or "3D Render".
@@ -128,7 +128,7 @@ function normalizeMetadata(raw: unknown, isVectorTarget: boolean): ExtractedPayl
   const dedupedTags = Array.from(
     new Set(
       rawTags
-        .map((t) => t.replace(/^#+/, '').replace(/["'\n\r]/g, '').trim())
+        .map((t) => t.replace(/^#+/, '').replace(/[,;"'\n\r]/g, '').trim())
         .filter((t) => t.length >= 2 && t.length <= 40)
     )
   ).slice(0, 48);

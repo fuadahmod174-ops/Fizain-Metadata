@@ -51,7 +51,7 @@ function WorkspaceApp() {
     'istock',
     'freepik',
   ]);
-  const [targetFormat, setTargetFormat] = useState<TargetFormat>('original');
+  const [targetFormats, setTargetFormats] = useState<TargetFormat[]>(['original']);
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [batchTotalFiles, setBatchTotalFiles] = useState(0);
@@ -364,29 +364,68 @@ function WorkspaceApp() {
     ]);
   };
 
+  const ALL_TARGET_FORMATS: TargetFormat[] = [
+    'original',
+    'eps',
+    'ai',
+    'svg',
+    'pdf',
+    'psd',
+    'png',
+    'jpg',
+    'tiff',
+    'zip',
+  ];
+
+  const handleToggleFormat = (fmt: TargetFormat) => {
+    setTargetFormats((prev) => {
+      if (prev.includes(fmt)) {
+        return prev.length > 1 ? prev.filter((f) => f !== fmt) : prev;
+      }
+      return [...prev, fmt];
+    });
+  };
+
+  const handleSelectAllFormats = () => {
+    setTargetFormats((prev) =>
+      prev.length === ALL_TARGET_FORMATS.length ? ['original'] : ALL_TARGET_FORMATS
+    );
+  };
+
+  const primaryBatchFormat: TargetFormat =
+    targetFormats.find((f) => ['eps', 'ai', 'svg', 'pdf'].includes(f)) ??
+    targetFormats[0] ??
+    'original';
+
   const activeModelsCount =
     connectedKeys.filter((k) => k.enabled && k.apiKey.trim().length > 0).length +
     (hasServerGeminiKey && useServerFallback ? 1 : 0);
 
-  const canStart = files.length > 0 && selectedPlatforms.length > 0 && activeModelsCount > 0;
+  const canStart =
+    files.length > 0 &&
+    selectedPlatforms.length > 0 &&
+    targetFormats.length > 0 &&
+    activeModelsCount > 0;
 
   const handleDownloadCsvs = async (
     itemsToExport: ExtractedMetadataItem[] = results,
     durationSec: number = elapsedSeconds
   ) => {
-    if (itemsToExport.length === 0 || selectedPlatforms.length === 0) return;
+    if (itemsToExport.length === 0 || selectedPlatforms.length === 0 || targetFormats.length === 0) return;
 
     const outcome = await downloadSelectedPlatformCsvs(
       selectedPlatforms,
       itemsToExport,
-      targetFormat,
+      targetFormats,
       folderName
     );
 
     showToast(
-      outcome.mode === 'folder'
-        ? `Downloaded ${outcome.fileCount} platform CSVs in folder archive (${outcome.downloadName}).`
-        : `Downloaded ${outcome.downloadName} to Downloads.`
+      outcome.formatCount > 1
+        ? `Downloaded ${outcome.formatCount} format folders (${outcome.fileCount} CSVs) in ${outcome.downloadName}.`
+        : outcome.mode === 'folder'
+          ? `Downloaded ${outcome.fileCount} platform CSVs in folder archive (${outcome.downloadName}).`
+          : `Downloaded ${outcome.downloadName} to Downloads.`
     );
 
     startAutoCleanCountdown();
@@ -398,7 +437,7 @@ function WorkspaceApp() {
         folderName: folderName || 'Image Batch',
         totalImages: files.length || itemsToExport.length,
         successCount: itemsToExport.length,
-        targetFormat,
+        targetFormat: targetFormats[0] ?? 'original',
         platforms: [...selectedPlatforms],
         durationSeconds: durationSec,
       };
@@ -432,7 +471,13 @@ function WorkspaceApp() {
   };
 
   const runBatchFiles = async (targetFiles: File[], appendToExisting: boolean) => {
-    if (targetFiles.length === 0 || selectedPlatforms.length === 0 || activeModelsCount === 0 || isProcessing) {
+    if (
+      targetFiles.length === 0 ||
+      selectedPlatforms.length === 0 ||
+      targetFormats.length === 0 ||
+      activeModelsCount === 0 ||
+      isProcessing
+    ) {
       return;
     }
 
@@ -467,7 +512,7 @@ function WorkspaceApp() {
         files: targetFiles,
         keys: connectedKeys,
         useServerGeminiFallback: hasServerGeminiKey && useServerFallback,
-        targetFormat,
+        targetFormat: primaryBatchFormat,
         signal: controller.signal,
         callbacks: {
           onLog: (entry) => {
@@ -668,7 +713,7 @@ function WorkspaceApp() {
           files={files}
           folderName={folderName}
           selectedPlatforms={selectedPlatforms}
-          targetFormat={targetFormat}
+          targetFormats={targetFormats}
           isProcessing={isProcessing}
           canStart={canStart}
           onRequireAuth={() => void handleDirectGoogleLogin()}
@@ -679,7 +724,8 @@ function WorkspaceApp() {
           }}
           onTogglePlatform={handleTogglePlatform}
           onSelectAllPlatforms={handleSelectAllPlatforms}
-          onTargetFormatChange={setTargetFormat}
+          onToggleFormat={handleToggleFormat}
+          onSelectAllFormats={handleSelectAllFormats}
           onStartBatch={handleStartBatch}
           onStopBatch={handleStopBatch}
         />
@@ -695,10 +741,10 @@ function WorkspaceApp() {
           autoCleanSeconds={autoCleanSeconds}
           logs={logs}
           results={results}
-          targetFormat={targetFormat}
+          targetFormats={targetFormats}
           selectedPlatforms={selectedPlatforms}
           recentBatches={recentBatches}
-          onTargetFormatChange={setTargetFormat}
+          onResetToOriginalFormat={() => setTargetFormats(['original'])}
           onUpdateItemFilename={(id, newFilename) =>
             setResults((prev) =>
               prev.map((r) => (r.id === id ? { ...r, customFilename: newFilename } : r))

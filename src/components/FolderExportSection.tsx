@@ -17,7 +17,7 @@ interface FolderExportSectionProps {
   files: DetectedImageFile[];
   folderName: string;
   selectedPlatforms: StockPlatformId[];
-  targetFormat: TargetFormat;
+  targetFormats: TargetFormat[];
   isProcessing: boolean;
   canStart: boolean;
   onRequireAuth: () => void;
@@ -25,7 +25,8 @@ interface FolderExportSectionProps {
   onClearFiles: () => void;
   onTogglePlatform: (id: StockPlatformId) => void;
   onSelectAllPlatforms: () => void;
-  onTargetFormatChange: (fmt: TargetFormat) => void;
+  onToggleFormat: (fmt: TargetFormat) => void;
+  onSelectAllFormats: () => void;
   onStartBatch: () => void;
   onStopBatch: () => void;
 }
@@ -54,7 +55,7 @@ export function FolderExportSection({
   files,
   folderName,
   selectedPlatforms,
-  targetFormat,
+  targetFormats,
   isProcessing,
   canStart,
   onRequireAuth,
@@ -62,7 +63,8 @@ export function FolderExportSection({
   onClearFiles,
   onTogglePlatform,
   onSelectAllPlatforms,
-  onTargetFormatChange,
+  onToggleFormat,
+  onSelectAllFormats,
   onStartBatch,
   onStopBatch,
 }: FolderExportSectionProps) {
@@ -327,26 +329,43 @@ export function FolderExportSection({
         </div>
 
         <div className="space-y-2">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-[11px] text-zinc-400 mr-1">CSV Filename Format:</span>
-              {FORMAT_OPTIONS.map((opt) => {
-                const active = targetFormat === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onTargetFormatChange(opt.id)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
-                      active
-                        ? 'bg-red-600 text-white border border-red-400/40'
-                        : 'well-3d text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="space-y-1.5 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-zinc-400">
+                  CSV Filename Formats{' '}
+                  <span className="text-zinc-500">
+                    ({targetFormats.length} selected{targetFormats.length > 1 ? ' · 1 folder each' : ''})
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={onSelectAllFormats}
+                  className="text-[11px] font-medium text-red-400 hover:text-red-300 cursor-pointer whitespace-nowrap"
+                >
+                  {targetFormats.length === FORMAT_OPTIONS.length ? 'Original Only' : 'Select All'}
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {FORMAT_OPTIONS.map((opt) => {
+                  const active = targetFormats.includes(opt.id);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onToggleFormat(opt.id)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-red-600 text-white border border-red-400/40'
+                          : 'well-3d text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {active && targetFormats.length > 1 && <Check className="w-3 h-3 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {!isProcessing ? (
@@ -373,12 +392,20 @@ export function FolderExportSection({
 
           <p
             className={`text-[11px] ${
-              targetFormat === 'original' ? 'text-zinc-500' : 'text-amber-300/90'
+              targetFormats.length > 1
+                ? 'text-emerald-300/90'
+                : targetFormats[0] === 'original'
+                  ? 'text-zinc-500'
+                  : 'text-amber-300/90'
             }`}
           >
-            {targetFormat === 'original'
-              ? 'Keeps your exact uploaded filenames in the CSV. Upload the same files to Adobe Stock/portals before submitting the CSV.'
-              : `Rewrites CSV filenames to .${targetFormat} — only use this if the assets uploaded to Adobe Stock/portals end in .${targetFormat} (otherwise switch to Original).`}
+            {targetFormats.length > 1
+              ? `Multi-format export enabled (${targetFormats.length} formats): creates a separate folder inside the ZIP for each format (${targetFormats
+                  .map((f) => (f === 'original' ? 'original' : f))
+                  .join(', ')}).`
+              : targetFormats[0] === 'original'
+                ? 'Keeps your exact uploaded filenames in the CSV. Upload the same files to Adobe Stock/portals before submitting the CSV.'
+                : `Rewrites CSV filenames to .${targetFormats[0]} — only use this if the assets uploaded to Adobe Stock/portals end in .${targetFormats[0]} (otherwise switch to Original).`}
           </p>
         </div>
       </div>
