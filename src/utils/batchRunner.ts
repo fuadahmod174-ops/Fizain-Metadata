@@ -67,7 +67,6 @@ export async function runHighSpeedBatch(params: {
   keys: ConnectedKey[];
   useServerGeminiFallback: boolean;
   targetFormat: TargetFormat;
-  isGenerativeAi?: boolean;
   signal: AbortSignal;
   callbacks: BatchCallbacks;
 }): Promise<{
@@ -82,7 +81,6 @@ export async function runHighSpeedBatch(params: {
     keys,
     useServerGeminiFallback,
     targetFormat,
-    isGenerativeAi = false,
     signal,
     callbacks,
   } = params;
@@ -282,7 +280,6 @@ export async function runHighSpeedBatch(params: {
               mimeType: compressed.mimeType,
               filename: file.name,
               targetFormat,
-              isGenerativeAi,
             }),
             signal: reqController.signal,
           });
@@ -439,7 +436,6 @@ export async function runHighSpeedBatch(params: {
             tags: payload.metadata.tags,
             contentType: payload.metadata.contentType,
             category: payload.metadata.category,
-            prompt: payload.metadata.prompt,
             modelUsed: payload.modelUsed || activeKey.modelId,
             attempts: totalTries,
           };

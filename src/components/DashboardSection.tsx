@@ -9,7 +9,6 @@ import {
   Shield,
   RotateCcw,
   AlertTriangle,
-  Sparkles,
 } from 'lucide-react';
 import {
   resolveCsvFilename,
@@ -31,13 +30,11 @@ interface DashboardSectionProps {
   logs: LogEntry[];
   results: ExtractedMetadataItem[];
   targetFormat: TargetFormat;
-  isGenerativeAi: boolean;
   selectedPlatforms: StockPlatformId[];
   recentBatches: BatchRecord[];
   onTargetFormatChange: (fmt: TargetFormat) => void;
   onUpdateItemFilename: (id: string, newFilename: string) => void;
   onUpdateItemTitle: (id: string, newTitle: string) => void;
-  onUpdateItemPrompt: (id: string, newPrompt: string) => void;
   onRemoveResultItem: (id: string) => void;
   onDownloadCsvs: () => void;
   onRetryFailed: () => void;
@@ -58,13 +55,11 @@ export function DashboardSection({
   logs,
   results,
   targetFormat,
-  isGenerativeAi,
   selectedPlatforms,
   recentBatches,
   onTargetFormatChange,
   onUpdateItemFilename,
   onUpdateItemTitle,
-  onUpdateItemPrompt,
   onRemoveResultItem,
   onDownloadCsvs,
   onRetryFailed,
@@ -217,15 +212,9 @@ export function DashboardSection({
       {results.length > 0 && (
         <div className="surface-3d rounded-xl p-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5">
               <FileSpreadsheet className="w-4 h-4 text-red-400" />
               <h3 className="text-sm font-bold text-white">Results ({results.length})</h3>
-              {isGenerativeAi && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-600/20 border border-red-500/40 text-[10px] font-semibold text-red-200">
-                  <Sparkles className="w-2.5 h-2.5 text-red-400" />
-                  Generative AI
-                </span>
-              )}
             </div>
 
             <div className="relative w-full sm:w-60">
@@ -239,22 +228,6 @@ export function DashboardSection({
               />
             </div>
           </div>
-
-          {isGenerativeAi && (
-            <div className="mb-3 rounded-lg px-3 py-2 bg-red-950/30 border border-red-500/30 flex items-center gap-2 text-[11px] text-zinc-200">
-              <Sparkles className="w-3.5 h-3.5 text-red-400 shrink-0" />
-              <span>
-                Generative AI included in CSV (<code className="font-mono text-red-300">_ai_generated</code> + Prompt + Model for Freepik, Generative AI category for Dreamstime, Illustration for Shutterstock).
-                {selectedPlatforms.includes('adobe_stock') && (
-                  <>
-                    {' '}
-                    Adobe Stock&apos;s official CSV spec has no AI column — also check{' '}
-                    <strong className="text-white">&ldquo;Created using generative AI tools&rdquo;</strong> inside Adobe Stock after importing.
-                  </>
-                )}
-              </span>
-            </div>
-          )}
 
           {targetFormat !== 'original' && (
             <div className="mb-3 rounded-lg px-3 py-2 bg-amber-950/35 border border-amber-600/35 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
@@ -276,14 +249,11 @@ export function DashboardSection({
           )}
 
           <div className="overflow-x-auto well-3d rounded-lg max-h-72 overflow-y-auto">
-            <table className="w-full text-left border-collapse min-w-[760px]">
+            <table className="w-full text-left border-collapse min-w-[720px]">
               <thead className="sticky top-0 bg-[#070709]">
                 <tr className="border-b border-white/8 text-[11px] text-zinc-400">
                   <th className="py-2 px-3 font-medium">CSV Filename (Editable)</th>
                   <th className="py-2 px-3 font-medium">Title (Editable)</th>
-                  {isGenerativeAi && (
-                    <th className="py-2 px-3 font-medium">AI Prompt (Editable)</th>
-                  )}
                   <th className="py-2 px-3 font-medium">Type</th>
                   <th className="py-2 px-3 font-medium text-right">Tags</th>
                   <th className="py-2 px-3 font-medium">Model</th>
@@ -307,7 +277,7 @@ export function DashboardSection({
                           className="w-full bg-transparent border border-transparent hover:border-white/10 focus:border-red-500/60 focus:bg-black/50 rounded px-1.5 py-0.5 font-mono text-zinc-200 focus:outline-none"
                         />
                       </td>
-                      <td className="py-1 px-3 min-w-[220px]">
+                      <td className="py-1 px-3 min-w-[240px]">
                         <input
                           type="text"
                           value={row.title}
@@ -315,16 +285,6 @@ export function DashboardSection({
                           className="w-full bg-transparent border border-transparent hover:border-white/10 focus:border-red-500/60 focus:bg-black/50 rounded px-1.5 py-0.5 text-zinc-100 focus:outline-none"
                         />
                       </td>
-                      {isGenerativeAi && (
-                        <td className="py-1 px-3 min-w-[220px]">
-                          <input
-                            type="text"
-                            value={row.prompt ?? row.description ?? row.title}
-                            onChange={(e) => onUpdateItemPrompt(row.id, e.target.value)}
-                            className="w-full bg-transparent border border-transparent hover:border-white/10 focus:border-red-500/60 focus:bg-black/50 rounded px-1.5 py-0.5 text-zinc-200 focus:outline-none"
-                          />
-                        </td>
-                      )}
                       <td className="py-1.5 px-3 text-zinc-300 whitespace-nowrap">
                         {['eps', 'ai', 'svg', 'pdf'].includes(targetFormat) && row.contentType === 'Photo'
                           ? 'Vector'

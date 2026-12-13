@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { FolderOpen, Images, Play, Square, Check, Trash2, Sparkles } from 'lucide-react';
+import { FolderOpen, Images, Play, Square, Check, Trash2 } from 'lucide-react';
 import {
-  AI_GENERATOR_MODELS,
   STOCK_PLATFORMS,
   type StockPlatformId,
 } from '../utils/csvExporter';
@@ -19,8 +18,6 @@ interface FolderExportSectionProps {
   folderName: string;
   selectedPlatforms: StockPlatformId[];
   targetFormat: TargetFormat;
-  isGenerativeAi: boolean;
-  aiGeneratorModel: string;
   isProcessing: boolean;
   canStart: boolean;
   onRequireAuth: () => void;
@@ -29,8 +26,6 @@ interface FolderExportSectionProps {
   onTogglePlatform: (id: StockPlatformId) => void;
   onSelectAllPlatforms: () => void;
   onTargetFormatChange: (fmt: TargetFormat) => void;
-  onGenerativeAiChange: (enabled: boolean) => void;
-  onAiGeneratorModelChange: (model: string) => void;
   onStartBatch: () => void;
   onStopBatch: () => void;
 }
@@ -60,8 +55,6 @@ export function FolderExportSection({
   folderName,
   selectedPlatforms,
   targetFormat,
-  isGenerativeAi,
-  aiGeneratorModel,
   isProcessing,
   canStart,
   onRequireAuth,
@@ -70,8 +63,6 @@ export function FolderExportSection({
   onTogglePlatform,
   onSelectAllPlatforms,
   onTargetFormatChange,
-  onGenerativeAiChange,
-  onAiGeneratorModelChange,
   onStartBatch,
   onStopBatch,
 }: FolderExportSectionProps) {
@@ -379,52 +370,13 @@ export function FolderExportSection({
             )}
           </div>
 
-          <div className="pt-1 border-t border-white/8 flex flex-wrap items-center justify-between gap-2.5">
-            <label
-              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer select-none transition-all ${
-                isGenerativeAi
-                  ? 'bg-red-600/20 border border-red-500/60 text-white'
-                  : 'well-3d text-zinc-300 hover:text-white'
-              }`}
-            >
-              <input
-                type="checkbox"
-                checked={isGenerativeAi}
-                onChange={(e) => onGenerativeAiChange(e.target.checked)}
-                className="accent-red-600 w-3.5 h-3.5 rounded cursor-pointer"
-              />
-              <Sparkles className={`w-3.5 h-3.5 ${isGenerativeAi ? 'text-red-400' : 'text-zinc-400'}`} />
-              <span>Generative AI Content</span>
-            </label>
-
-            {isGenerativeAi && (
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-zinc-400 whitespace-nowrap">AI Model (Freepik):</span>
-                <select
-                  value={aiGeneratorModel}
-                  onChange={(e) => onAiGeneratorModelChange(e.target.value)}
-                  aria-label="Generative AI Model"
-                  className="well-3d rounded-lg px-2.5 py-1 text-xs text-zinc-100 focus:outline-none focus:border-red-500/70"
-                >
-                  {AI_GENERATOR_MODELS.map((m) => (
-                    <option key={m} value={m} className="bg-zinc-950 text-zinc-100">
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-
           <p
             className={`text-[11px] ${
               targetFormat === 'original' ? 'text-zinc-500' : 'text-amber-300/90'
             }`}
           >
             {targetFormat === 'original'
-              ? isGenerativeAi
-                ? 'CSV auto-marks Generative AI where supported (Freepik _ai_generated + Prompt + Model, Dreamstime Generative AI category, Shutterstock Illustration). Adobe Stock & Vecteezy CSV formats have no AI column — check their portal AI box after import.'
-                : 'Keeps your exact uploaded filenames in the CSV. Upload the same files to Adobe Stock/portals before submitting the CSV.'
+              ? 'Keeps your exact uploaded filenames in the CSV. Upload the same files to Adobe Stock/portals before submitting the CSV.'
               : `Rewrites CSV filenames to .${targetFormat} — only use this if the assets uploaded to Adobe Stock/portals end in .${targetFormat} (otherwise switch to Original).`}
           </p>
         </div>
