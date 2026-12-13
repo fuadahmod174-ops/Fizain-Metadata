@@ -303,13 +303,14 @@ export function FolderExportSection({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-1.5">
             {STOCK_PLATFORMS.map((platform) => {
               const active = selectedPlatforms.includes(platform.id);
               return (
                 <button
                   key={platform.id}
                   type="button"
+                  title={`${platform.name} — ${platform.columnsSummary}`}
                   onClick={() => onTogglePlatform(platform.id)}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-medium text-left flex items-center justify-between gap-1.5 transition-all cursor-pointer ${
                     active

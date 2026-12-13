@@ -38,9 +38,9 @@ export const STOCK_PLATFORMS: StockPlatformInfo[] = [
   },
   {
     id: 'freepik',
-    name: 'Freepik',
-    fileSuffix: 'freepik',
-    columnsSummary: 'File name, Title, Keywords, Prompt, Model',
+    name: 'Freepik / Magnific',
+    fileSuffix: 'freepik_magnific',
+    columnsSummary: 'filename; title; keywords; prompt; model',
   },
   {
     id: 'vecteezy',
@@ -52,7 +52,7 @@ export const STOCK_PLATFORMS: StockPlatformInfo[] = [
     id: 'dreamstime',
     name: 'Dreamstime',
     fileSuffix: 'dreamstime',
-    columnsSummary: 'Filename, Image Name, Description, Categories, Keywords',
+    columnsSummary: 'Filename, Image Name, Description, Category 1..3, keywords, Licenses',
   },
   {
     id: 'others',
@@ -76,25 +76,64 @@ export interface ExtractedMetadataItem {
 }
 
 const ADOBE_CATEGORY_MAP: Record<string, number> = {
-  Animals: 1,
-  Architecture: 2,
-  Backgrounds: 8,
-  Business: 3,
-  Education: 15,
-  'Food & Drink': 7,
-  Health: 12,
-  Holidays: 15,
-  Industrial: 10,
-  Lifestyle: 12,
-  Nature: 11,
-  People: 13,
-  Science: 16,
-  Sports: 18,
-  Technology: 19,
-  Transport: 20,
-  Travel: 21,
-  Abstract: 8,
+  animals: 1,
+  architecture: 2,
+  backgrounds: 8,
+  business: 3,
+  education: 15,
+  'food & drink': 7,
+  health: 12,
+  holidays: 15,
+  industrial: 10,
+  lifestyle: 12,
+  nature: 11,
+  people: 13,
+  science: 16,
+  sports: 18,
+  technology: 19,
+  transport: 20,
+  travel: 21,
+  abstract: 8,
 };
+
+const SHUTTERSTOCK_CATEGORY_MAP: Record<string, string> = {
+  abstract: 'Abstract',
+  animals: 'Animals/Wildlife',
+  architecture: 'Buildings/Landmarks',
+  backgrounds: 'Backgrounds/Textures',
+  business: 'Business/Finance',
+  education: 'Education',
+  'food & drink': 'Food and Drink',
+  health: 'Healthcare/Medical',
+  holidays: 'Holidays',
+  industrial: 'Industrial',
+  lifestyle: 'People',
+  nature: 'Nature',
+  people: 'People',
+  science: 'Science',
+  sports: 'Sports/Recreation',
+  technology: 'Technology',
+  transport: 'Transportation',
+  travel: 'Parks/Outdoor',
+};
+
+function cleanSingleLine(value: string | undefined, maxLen?: number): string {
+  const cleaned = String(value ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return typeof maxLen === 'number' ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+function cleanKeywords(tags: string[], maxCount: number): string[] {
+  return Array.from(
+    new Set(
+      tags
+        .map((t) => cleanSingleLine(t).replace(/,/g, ''))
+        .filter(Boolean)
+    )
+  ).slice(0, maxCount);
+}
 
 export function convertFilenameExtension(filename: string, targetFormat: TargetFormat): string {
   if (targetFormat === 'original') return filename;
@@ -136,7 +175,7 @@ export function buildPlatformCsvContent(
   const seenFilenames = new Set<string>();
   const uniqueItems: Array<{ item: ExtractedMetadataItem; fname: string }> = [];
   for (const item of items) {
-    const fname = resolveCsvFilename(item, targetFormat);
+    const fname = cleanSingleLine(resolveCsvFilename(item, targetFormat));
     if (!fname || seenFilenames.has(fname)) continue;
     seenFilenames.add(fname);
     uniqueItems.push({ item, fname });
@@ -146,12 +185,12 @@ export function buildPlatformCsvContent(
     case 'adobe_stock': {
       rows.push(toCsvRow(['Filename', 'Title', 'Keywords', 'Category', 'Releases']));
       for (const { item, fname } of uniqueItems) {
-        const catId = ADOBE_CATEGORY_MAP[item.category] ?? 8;
+        const catId = ADOBE_CATEGORY_MAP[cleanSingleLine(item.category).toLowerCase()] ?? 8;
         rows.push(
           toCsvRow([
             fname,
-            item.title.slice(0, 200),
-            item.tags.slice(0, 49).join(', '),
+            cleanSingleLine(item.title, 200),
+            cleanKeywords(item.tags, 49).join(', '),
             catId,
             '',
           ])
@@ -177,12 +216,16 @@ export function buildPlatformCsvContent(
           isVectorFormat || item.contentType === 'Vector' || item.contentType === 'Illustration'
             ? 'yes'
             : 'no';
+        const ssCategory =
+          SHUTTERSTOCK_CATEGORY_MAP[cleanSingleLine(item.category).toLowerCase()] ??
+          'Miscellaneous';
+        const ssDesc = cleanSingleLine(item.description || item.title, 200);
         rows.push(
           toCsvRow([
             fname,
-            item.title.slice(0, 200),
-            item.tags.slice(0, 50).join(', '),
-            item.category,
+            ssDesc,
+            cleanKeywords(item.tags, 50).join(', '),
+            ssCategory,
             'no',
             'no',
             isIllus,
@@ -193,14 +236,28 @@ export function buildPlatformCsvContent(
     }
 
     case 'istock': {
-      rows.push(toCsvRow(['file name', 'title', 'description', 'keywords', 'country']));
+      rows.push(
+        toCsvRow([
+          'file name',
+          'created date',
+          'title',
+          'description',
+          'country',
+          'brief code',
+          'keywords',
+          'releases',
+        ])
+      );
       for (const { item, fname } of uniqueItems) {
         rows.push(
           toCsvRow([
             fname,
-            item.title.slice(0, 200),
-            item.description.slice(0, 300),
-            item.tags.slice(0, 45).join(','),
+            '',
+            cleanSingleLine(item.title, 200),
+            cleanSingleLine(item.description || item.title, 300),
+            '',
+            '',
+            cleanKeywords(item.tags, 50).join(', '),
             '',
           ])
         );
@@ -209,14 +266,15 @@ export function buildPlatformCsvContent(
     }
 
     case 'freepik': {
-      rows.push(toCsvRow(['File name', 'Title', 'Keywords', 'Prompt', 'Model'], ';'));
+      // Freepik / Magnific Contributor requires semicolon-delimited columns with lowercase `filename` header
+      rows.push(toCsvRow(['filename', 'title', 'keywords', 'prompt', 'model'], ';'));
       for (const { item, fname } of uniqueItems) {
         rows.push(
           toCsvRow(
             [
               fname,
-              item.title.slice(0, 200),
-              item.tags.slice(0, 50).join(', '),
+              cleanSingleLine(item.title, 200),
+              cleanKeywords(item.tags, 50).join(', '),
               '',
               '',
             ],
@@ -233,9 +291,9 @@ export function buildPlatformCsvContent(
         rows.push(
           toCsvRow([
             fname,
-            item.title.slice(0, 200),
-            item.description.slice(0, 300),
-            item.tags.slice(0, 45).join(', '),
+            cleanSingleLine(item.title, 200),
+            cleanSingleLine(item.description || item.title, 300),
+            cleanKeywords(item.tags, 50).join(', '),
             'Free',
           ])
         );
@@ -252,19 +310,35 @@ export function buildPlatformCsvContent(
           'Category 1',
           'Category 2',
           'Category 3',
-          'Keywords',
+          'keywords',
+          'Free',
+          'W-EL',
+          'P-EL',
+          'SR-EL',
+          'SR-Price',
+          'Editorial',
+          'MR doc Ids',
+          'Pr Docs',
         ])
       );
       for (const { item, fname } of uniqueItems) {
         rows.push(
           toCsvRow([
             fname,
-            item.title.slice(0, 180),
-            item.description.slice(0, 300),
-            item.category,
+            cleanSingleLine(item.title, 180),
+            cleanSingleLine(item.description || item.title, 300),
             '',
+            '0',
+            '0',
+            cleanKeywords(item.tags, 50).join(', '),
+            '0',
+            '1',
+            '1',
+            '0',
+            '0',
+            '0',
             '',
-            item.tags.slice(0, 50).join(', '),
+            '0',
           ])
         );
       }
@@ -279,11 +353,11 @@ export function buildPlatformCsvContent(
         rows.push(
           toCsvRow([
             fname,
-            item.title,
-            item.description,
-            item.tags.join(', '),
+            cleanSingleLine(item.title),
+            cleanSingleLine(item.description || item.title),
+            cleanKeywords(item.tags, 50).join(', '),
             finalType,
-            item.category,
+            cleanSingleLine(item.category),
           ])
         );
       }
