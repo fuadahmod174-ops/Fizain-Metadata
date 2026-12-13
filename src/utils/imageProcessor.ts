@@ -177,7 +177,7 @@ function encodeNormalizedJpeg(
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, canvasW, canvasH);
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    ctx.imageSmoothingQuality = 'medium';
 
     const offsetX = Math.floor((canvasW - drawW) / 2);
     const offsetY = Math.floor((canvasH - drawH) / 2);
@@ -194,11 +194,11 @@ function encodeNormalizedJpeg(
 /**
  * Normalizes any image dimension or file size into a compact, vision-API-compatible JPEG:
  * - Handles huge multi-megapixel files, tiny icons (< 64px), and ultra-wide banners
- * - Enforces <= ~2.2MB base64 payload so all providers (Groq, Gemini, OpenRouter, etc.) accept it
+ * - Enforces <= ~1.8MB base64 payload so all providers upload & decode fast
  * - Immediately closes decoded bitmaps and clears canvas buffers to keep memory flat
  */
 export async function compressImageForAI(file: File): Promise<{ base64: string; mimeType: string }> {
-  const MAX_BASE64_CHARS = 2_200_000;
+  const MAX_BASE64_CHARS = 1_800_000;
   let bitmap: ImageBitmap | null = null;
   let imgEl: HTMLImageElement | null = null;
 
@@ -220,9 +220,8 @@ export async function compressImageForAI(file: File): Promise<{ base64: string; 
     }
 
     const passes: Array<{ maxDim: number; quality: number }> = [
-      { maxDim: 768, quality: 0.78 },
-      { maxDim: 768, quality: 0.58 },
-      { maxDim: 512, quality: 0.5 },
+      { maxDim: 640, quality: 0.72 },
+      { maxDim: 512, quality: 0.56 },
     ];
 
     for (const pass of passes) {

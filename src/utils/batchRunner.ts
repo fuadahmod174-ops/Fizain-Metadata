@@ -88,6 +88,12 @@ export async function runHighSpeedBatch(params: {
   } = params;
   const startTime = performance.now();
 
+  const getDefaultConcurrency = (providerId: string): number => {
+    if (providerId === 'gemini') return 5;
+    if (providerId === 'groq') return 4;
+    return 3;
+  };
+
   const pool: InternalKeyState[] = keys
     .filter((k) => k.enabled && k.apiKey.trim().length > 0)
     .map((k) => ({
@@ -97,7 +103,7 @@ export async function runHighSpeedBatch(params: {
       consecutive429s: 0,
       slowStrikes: 0,
       inFlight: 0,
-      maxInFlight: 3,
+      maxInFlight: getDefaultConcurrency(k.providerId),
       lastCooldownSetAt: 0,
     }));
 
@@ -114,7 +120,7 @@ export async function runHighSpeedBatch(params: {
       consecutive429s: 0,
       slowStrikes: 0,
       inFlight: 0,
-      maxInFlight: 4,
+      maxInFlight: 5,
       lastCooldownSetAt: 0,
     });
   }
@@ -123,23 +129,10 @@ export async function runHighSpeedBatch(params: {
     throw new Error('No active AI API keys configured. Add a Gemini or free model API key first.');
   }
 
-  // Keep single-key concurrency conservative so free-tier RPM/burst limits aren't tripped at t=0
-  if (pool.length === 1) {
-    const strictBurstProviders = new Set([
-      'openai',
-      'mistral',
-      'openrouter',
-      'github',
-      'huggingface',
-      'nvidia',
-      'sambanova',
-      'fireworks',
-      'together',
-    ]);
-    pool[0].maxInFlight = strictBurstProviders.has(pool[0].providerId) ? 1 : 2;
-  }
-
-  const concurrency = pool.length === 1 ? pool[0].maxInFlight : Math.min(10, Math.max(3, pool.length * 3));
+  const concurrency = Math.min(
+    18,
+    Math.max(1, pool.reduce((sum, k) => sum + k.maxInFlight, 0))
+  );
   let lastExhaustedReason = '';
   let lastCooldownLogAt = 0;
   callbacks.onLog(
@@ -156,6 +149,21 @@ export async function runHighSpeedBatch(params: {
   const indexedResults: Array<{ idx: number; item: ExtractedMetadataItem }> = [];
   const failedFiles: FailedBatchFile[] = [];
 
+  // Look-ahead image compression cache so workers don't stall decoding/resizing images sequentially
+  const compressedCache = new Map<number, Promise<{ base64: string; mimeType: string }>>();
+  const prefetchAhead = Math.min(4, Math.max(2, concurrency));
+  const ensurePrefetched = (idx: number) => {
+    if (idx >= files.length || signal.aborted || fatalAuthStop) return;
+    if (!compressedCache.has(idx)) {
+      const p = compressImageForAI(files[idx]);
+      p.catch(() => {});
+      compressedCache.set(idx, p);
+    }
+  };
+  for (let i = 0; i < Math.min(prefetchAhead, files.length); i++) {
+    ensurePrefetched(i);
+  }
+
   let pendingItems: ExtractedMetadataItem[] = [];
   const flushPendingItems = () => {
     if (pendingItems.length > 0) {
@@ -164,7 +172,7 @@ export async function runHighSpeedBatch(params: {
       callbacks.onItemsBatch(batch);
     }
   };
-  const flushTimer = window.setInterval(flushPendingItems, 250);
+  const flushTimer = window.setInterval(flushPendingItems, 120);
 
   const hasFasterReadyRoute = (excludeKeyId: string, thresholdMs = 4500): boolean => {
     const now = Date.now();
@@ -222,7 +230,7 @@ export async function runHighSpeedBatch(params: {
     }
 
     if (hasReadyAtCapacity) {
-      return { key: null, waitMs: 300, busyWait: true };
+      return { key: null, waitMs: 60, busyWait: true };
     }
 
     const cooling = pool
@@ -234,15 +242,19 @@ export async function runHighSpeedBatch(params: {
     }
 
     const soonest = cooling[0];
-    const waitMs = Math.max(400, Math.min(65000, (soonest.cooldownUntil || now) - now));
+    const waitMs = Math.max(250, Math.min(65000, (soonest.cooldownUntil || now) - now));
     return { key: soonest, waitMs };
   };
 
   const processSingleFile = async (file: File, fileIdx: number): Promise<void> => {
+    ensurePrefetched(fileIdx + prefetchAhead);
     let compressed: { base64: string; mimeType: string } | null = null;
     try {
-      compressed = await compressImageForAI(file);
+      const pendingCompression = compressedCache.get(fileIdx) ?? compressImageForAI(file);
+      compressedCache.delete(fileIdx);
+      compressed = await pendingCompression;
     } catch (err: unknown) {
+      compressedCache.delete(fileIdx);
       const reason = err instanceof Error ? err.message : 'Failed to decode image';
       failedFiles.push({ file, reason });
       completed++;
@@ -290,11 +302,11 @@ export async function runHighSpeedBatch(params: {
         const onParentAbort = () => reqController.abort();
         signal.addEventListener('abort', onParentAbort, { once: true });
 
-        // If a faster model is ready, cut off stalled requests after ~18s and switch to the faster model
+        // If a faster model is ready, cut off stalled requests after ~12-18s and switch to the faster model
         const fastestOther = getFastestReadyLatency(activeKey.id);
         const canPreemptSlow =
-          fastestOther !== null && fastestOther < 5000 && slowSwitches < maxSlowSwitches;
-        const timeoutMs = canPreemptSlow ? Math.max(18000, Math.min(26000, fastestOther * 6)) : 40000;
+          fastestOther !== null && fastestOther < 4500 && slowSwitches < maxSlowSwitches;
+        const timeoutMs = canPreemptSlow ? Math.max(12000, Math.min(18000, fastestOther * 5)) : 35000;
 
         let timedOutAsSlow = false;
         const reqTimeout = window.setTimeout(() => {
@@ -585,7 +597,7 @@ export async function runHighSpeedBatch(params: {
     const workerCount = Math.min(concurrency, files.length);
     const workers = Array.from({ length: workerCount }, async (_unused, workerIdx) => {
       if (workerIdx > 0) {
-        await sleep(workerIdx * 120, signal);
+        await sleep(workerIdx * 35, signal);
       }
       while (!signal.aborted && !fatalAuthStop) {
         const idx = nextFileIdx++;
@@ -596,6 +608,7 @@ export async function runHighSpeedBatch(params: {
 
     await Promise.all(workers);
   } finally {
+    compressedCache.clear();
     window.clearInterval(flushTimer);
     flushPendingItems();
   }

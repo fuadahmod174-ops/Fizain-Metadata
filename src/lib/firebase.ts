@@ -110,8 +110,12 @@ export async function signOutUser(): Promise<void> {
 
 export { onAuthStateChanged, type User };
 
-export async function syncUserProfile(user: User): Promise<void> {
+const syncedProfileUids = new Set<string>();
+
+export async function syncUserProfile(user: User, force = false): Promise<void> {
   if (!user.uid || !user.email) return;
+  if (!force && syncedProfileUids.has(user.uid)) return;
+
   const userRef = doc(db, 'users', user.uid);
   const path = `users/${user.uid}`;
 
@@ -130,7 +134,7 @@ export async function syncUserProfile(user: User): Promise<void> {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } else {
+    } else if (force) {
       await setDoc(
         userRef,
         {
@@ -142,6 +146,7 @@ export async function syncUserProfile(user: User): Promise<void> {
         { merge: true }
       );
     }
+    syncedProfileUids.add(user.uid);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -182,7 +187,9 @@ export async function recordExportBatch(params: {
 }): Promise<string> {
   const path = `users/${params.uid}/batches`;
   try {
-    await syncUserProfile(auth.currentUser!);
+    if (auth.currentUser && !syncedProfileUids.has(params.uid)) {
+      await syncUserProfile(auth.currentUser);
+    }
     const docRef = await addDoc(collection(db, path), {
       ownerId: params.uid,
       folderName: (params.folderName || 'Selected Folder').slice(0, 200),
@@ -278,7 +285,7 @@ export async function saveUserApiKey(
   const cleanId = sanitizeKeyDocId(key.id);
   const path = `users/${uid}/apiKeys/${cleanId}`;
   try {
-    if (auth.currentUser) {
+    if (auth.currentUser && !syncedProfileUids.has(uid)) {
       await syncUserProfile(auth.currentUser);
     }
     const payload: Record<string, unknown> = {

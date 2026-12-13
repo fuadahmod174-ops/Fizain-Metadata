@@ -163,38 +163,77 @@ function toCsvRow(cells: Array<string | number>, delimiter = ','): string {
   return cells.map((cell) => escapeCsvCell(cell, delimiter)).join(delimiter);
 }
 
-export function buildPlatformCsvContent(
-  platformId: StockPlatformId,
+interface PrecomputedCsvRow {
+  fname: string;
+  title200: string;
+  title180: string;
+  titleFull: string;
+  desc300: string;
+  desc200: string;
+  descFull: string;
+  tags49: string;
+  tags50: string;
+  adobeCatId: number;
+  shutterstockCat: string;
+  rawCategory: string;
+  isIllustration: 'yes' | 'no';
+  finalContentType: ExtractedMetadataItem['contentType'];
+}
+
+function precomputeCsvRows(
   items: ExtractedMetadataItem[],
   targetFormat: TargetFormat
-): string {
+): PrecomputedCsvRow[] {
   const isVectorFormat = ['eps', 'ai', 'svg', 'pdf'].includes(targetFormat);
-  const rows: string[] = [];
-
-  // Prevent duplicate Filename rows (e.g. from subfolders or preview+source pairs) that break portal matching
   const seenFilenames = new Set<string>();
-  const uniqueItems: Array<{ item: ExtractedMetadataItem; fname: string }> = [];
+  const rows: PrecomputedCsvRow[] = [];
+
   for (const item of items) {
     const fname = cleanSingleLine(resolveCsvFilename(item, targetFormat));
     if (!fname || seenFilenames.has(fname)) continue;
     seenFilenames.add(fname);
-    uniqueItems.push({ item, fname });
+
+    const titleFull = cleanSingleLine(item.title);
+    const descFull = cleanSingleLine(item.description || item.title);
+    const rawCategory = cleanSingleLine(item.category);
+    const catKey = rawCategory.toLowerCase();
+    const cleaned50 = cleanKeywords(item.tags, 50);
+
+    rows.push({
+      fname,
+      title200: titleFull.slice(0, 200),
+      title180: titleFull.slice(0, 180),
+      titleFull,
+      desc300: descFull.slice(0, 300),
+      desc200: descFull.slice(0, 200),
+      descFull,
+      tags49: cleaned50.slice(0, 49).join(', '),
+      tags50: cleaned50.join(', '),
+      adobeCatId: ADOBE_CATEGORY_MAP[catKey] ?? 8,
+      shutterstockCat: SHUTTERSTOCK_CATEGORY_MAP[catKey] ?? 'Miscellaneous',
+      rawCategory,
+      isIllustration:
+        isVectorFormat || item.contentType === 'Vector' || item.contentType === 'Illustration'
+          ? 'yes'
+          : 'no',
+      finalContentType: isVectorFormat ? 'Vector' : item.contentType,
+    });
   }
+
+  return rows;
+}
+
+function buildPlatformCsvFromPrecomputed(
+  platformId: StockPlatformId,
+  precomputed: PrecomputedCsvRow[]
+): string {
+  const rows: string[] = [];
 
   switch (platformId) {
     case 'adobe_stock': {
       rows.push(toCsvRow(['Filename', 'Title', 'Keywords', 'Category', 'Releases']));
-      for (const { item, fname } of uniqueItems) {
-        const catId = ADOBE_CATEGORY_MAP[cleanSingleLine(item.category).toLowerCase()] ?? 8;
-        rows.push(
-          toCsvRow([
-            fname,
-            cleanSingleLine(item.title, 200),
-            cleanKeywords(item.tags, 49).join(', '),
-            catId,
-            '',
-          ])
-        );
+      for (const r of precomputed) {
+        rows.push(toCsvRow([r.fname, r.title200, r.tags49, r.adobeCatId, '']));
       }
       break;
     }
@@ -211,25 +250,9 @@ export function buildPlatformCsvContent(
           'Illustration',
         ])
       );
-      for (const { item, fname } of uniqueItems) {
-        const isIllus =
-          isVectorFormat || item.contentType === 'Vector' || item.contentType === 'Illustration'
-            ? 'yes'
-            : 'no';
-        const ssCategory =
-          SHUTTERSTOCK_CATEGORY_MAP[cleanSingleLine(item.category).toLowerCase()] ??
-          'Miscellaneous';
-        const ssDesc = cleanSingleLine(item.description || item.title, 200);
+      for (const r of precomputed) {
         rows.push(
-          toCsvRow([
-            fname,
-            ssDesc,
-            cleanKeywords(item.tags, 50).join(', '),
-            ssCategory,
-            'no',
-            'no',
-            isIllus,
-          ])
+          toCsvRow([r.fname, r.desc200, r.tags50, r.shutterstockCat, 'no', 'no', r.isIllustration])
         );
       }
       break;
@@ -248,19 +271,8 @@ export function buildPlatformCsvContent(
           'releases',
         ])
       );
-      for (const { item, fname } of uniqueItems) {
-        rows.push(
-          toCsvRow([
-            fname,
-            '',
-            cleanSingleLine(item.title, 200),
-            cleanSingleLine(item.description || item.title, 300),
-            '',
-            '',
-            cleanKeywords(item.tags, 50).join(', '),
-            '',
-          ])
-        );
+      for (const r of precomputed) {
+        rows.push(toCsvRow([r.fname, '', r.title200, r.desc300, '', '', r.tags50, '']));
       }
       break;
     }
@@ -268,35 +280,16 @@ export function buildPlatformCsvContent(
     case 'freepik': {
       // Freepik / Magnific Contributor requires semicolon-delimited columns with lowercase `filename` header
       rows.push(toCsvRow(['filename', 'title', 'keywords', 'prompt', 'model'], ';'));
-      for (const { item, fname } of uniqueItems) {
-        rows.push(
-          toCsvRow(
-            [
-              fname,
-              cleanSingleLine(item.title, 200),
-              cleanKeywords(item.tags, 50).join(', '),
-              '',
-              '',
-            ],
-            ';'
-          )
-        );
+      for (const r of precomputed) {
+        rows.push(toCsvRow([r.fname, r.title200, r.tags50, '', ''], ';'));
       }
       break;
     }
 
     case 'vecteezy': {
       rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'License']));
-      for (const { item, fname } of uniqueItems) {
-        rows.push(
-          toCsvRow([
-            fname,
-            cleanSingleLine(item.title, 200),
-            cleanSingleLine(item.description || item.title, 300),
-            cleanKeywords(item.tags, 50).join(', '),
-            'Free',
-          ])
-        );
+      for (const r of precomputed) {
+        rows.push(toCsvRow([r.fname, r.title200, r.desc300, r.tags50, 'Free']));
       }
       break;
     }
@@ -321,16 +314,16 @@ export function buildPlatformCsvContent(
           'Pr Docs',
         ])
       );
-      for (const { item, fname } of uniqueItems) {
+      for (const r of precomputed) {
         rows.push(
           toCsvRow([
-            fname,
-            cleanSingleLine(item.title, 180),
-            cleanSingleLine(item.description || item.title, 300),
+            r.fname,
+            r.title180,
+            r.desc300,
             '',
             '0',
             '0',
-            cleanKeywords(item.tags, 50).join(', '),
+            r.tags50,
             '0',
             '1',
             '1',
@@ -348,17 +341,9 @@ export function buildPlatformCsvContent(
     case 'others':
     default: {
       rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'Content Type', 'Category']));
-      for (const { item, fname } of uniqueItems) {
-        const finalType = isVectorFormat ? 'Vector' : item.contentType;
+      for (const r of precomputed) {
         rows.push(
-          toCsvRow([
-            fname,
-            cleanSingleLine(item.title),
-            cleanSingleLine(item.description || item.title),
-            cleanKeywords(item.tags, 50).join(', '),
-            finalType,
-            cleanSingleLine(item.category),
-          ])
+          toCsvRow([r.fname, r.titleFull, r.descFull, r.tags50, r.finalContentType, r.rawCategory])
         );
       }
       break;
@@ -366,6 +351,14 @@ export function buildPlatformCsvContent(
   }
 
   return rows.join('\r\n');
+}
+
+export function buildPlatformCsvContent(
+  platformId: StockPlatformId,
+  items: ExtractedMetadataItem[],
+  targetFormat: TargetFormat
+): string {
+  return buildPlatformCsvFromPrecomputed(platformId, precomputeCsvRows(items, targetFormat));
 }
 
 function triggerBlobDownload(filename: string, blob: Blob): void {
@@ -393,13 +386,14 @@ export async function downloadSelectedPlatformCsvs(
       .slice(0, 40) || 'stock_batch';
 
   const formatTag = targetFormat === 'original' ? '' : `_${targetFormat}`;
+  const precomputed = precomputeCsvRows(items, targetFormat);
 
   if (platformIds.length === 1) {
     const pid = platformIds[0];
     const info = STOCK_PLATFORMS.find((p) => p.id === pid);
     const suffix = info?.fileSuffix ?? pid;
     const filename = `${safeBase}_${suffix}${formatTag}.csv`;
-    const content = buildPlatformCsvContent(pid, items, targetFormat);
+    const content = buildPlatformCsvFromPrecomputed(pid, precomputed);
     triggerBlobDownload(filename, new Blob([content], { type: 'text/csv;charset=utf-8;' }));
     return { mode: 'single', downloadName: filename, fileCount: 1 };
   }
@@ -411,11 +405,12 @@ export async function downloadSelectedPlatformCsvs(
     const info = STOCK_PLATFORMS.find((p) => p.id === pid);
     const suffix = info?.fileSuffix ?? pid;
     const filename = `${safeBase}_${suffix}${formatTag}.csv`;
-    const content = buildPlatformCsvContent(pid, items, targetFormat);
+    const content = buildPlatformCsvFromPrecomputed(pid, precomputed);
     folderInsideZip.file(filename, content);
   }
 
-  const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+  // STORE skips heavy main-thread JS DEFLATE compression so multi-CSV ZIP downloads are instantaneous
+  const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
   const zipFilename = `${safeBase}_csvs${formatTag}.zip`;
   triggerBlobDownload(zipFilename, zipBlob);
 

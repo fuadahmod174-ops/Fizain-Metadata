@@ -157,16 +157,24 @@ function WorkspaceApp() {
               !cloudFingerprints.has(`${lk.providerId}|${lk.modelId}|${lk.apiKey}`)
           );
 
-          for (const item of localOnly) {
-            try {
-              const savedId = await saveUserApiKey(currentUser.uid, item);
-              cloudKeys.push({
-                ...item,
-                id: savedId,
-                status: 'ready',
-              });
-            } catch (syncErr) {
-              console.error('Failed to migrate local key to Firestore:', syncErr);
+          if (localOnly.length > 0) {
+            const migrated = await Promise.all(
+              localOnly.map(async (item) => {
+                try {
+                  const savedId = await saveUserApiKey(currentUser.uid, item);
+                  return {
+                    ...item,
+                    id: savedId,
+                    status: 'ready' as const,
+                  };
+                } catch (syncErr) {
+                  console.error('Failed to migrate local key to Firestore:', syncErr);
+                  return null;
+                }
+              })
+            );
+            for (const m of migrated) {
+              if (m) cloudKeys.push(m);
             }
           }
 
@@ -381,25 +389,46 @@ function WorkspaceApp() {
         : `Downloaded ${outcome.downloadName} to Downloads.`
     );
 
-    if (user?.uid) {
-      try {
-        await recordExportBatch({
-          uid: user.uid,
-          folderName: folderName || 'Image Batch',
-          totalImages: files.length || itemsToExport.length,
-          successCount: itemsToExport.length,
-          targetFormat,
-          platforms: selectedPlatforms,
-          durationSeconds: durationSec,
-        });
-        const history = await fetchRecentBatches(user.uid);
-        setRecentBatches(history);
-      } catch (err) {
-        console.error(err);
-      }
-    }
-
     startAutoCleanCountdown();
+
+    if (user?.uid) {
+      const uid = user.uid;
+      const batchPayload = {
+        uid,
+        folderName: folderName || 'Image Batch',
+        totalImages: files.length || itemsToExport.length,
+        successCount: itemsToExport.length,
+        targetFormat,
+        platforms: [...selectedPlatforms],
+        durationSeconds: durationSec,
+      };
+
+      const optimisticId = `local-${Date.now()}`;
+      setRecentBatches((prev) => [
+        {
+          id: optimisticId,
+          ownerId: uid,
+          folderName: batchPayload.folderName,
+          totalImages: batchPayload.totalImages,
+          successCount: batchPayload.successCount,
+          targetFormat: batchPayload.targetFormat,
+          platforms: batchPayload.platforms,
+          durationSeconds: Number(durationSec.toFixed(1)),
+          createdAt: null,
+        },
+        ...prev.slice(0, 9),
+      ]);
+
+      void recordExportBatch(batchPayload)
+        .then((savedId) => {
+          setRecentBatches((prev) =>
+            prev.map((b) => (b.id === optimisticId ? { ...b, id: savedId } : b))
+          );
+        })
+        .catch((err) => {
+          console.error(err);
+        });
+    }
   };
 
   const runBatchFiles = async (targetFiles: File[], appendToExisting: boolean) => {
