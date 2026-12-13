@@ -26,6 +26,8 @@ interface InternalKeyState extends ConnectedKey {
   consecutive429s: number;
   slowStrikes: number;
   inFlight: number;
+  maxInFlight: number;
+  lastCooldownSetAt: number;
 }
 
 function nowTime(): string {
@@ -95,6 +97,8 @@ export async function runHighSpeedBatch(params: {
       consecutive429s: 0,
       slowStrikes: 0,
       inFlight: 0,
+      maxInFlight: 3,
+      lastCooldownSetAt: 0,
     }));
 
   if (pool.length === 0 && useServerGeminiFallback) {
@@ -110,6 +114,8 @@ export async function runHighSpeedBatch(params: {
       consecutive429s: 0,
       slowStrikes: 0,
       inFlight: 0,
+      maxInFlight: 4,
+      lastCooldownSetAt: 0,
     });
   }
 
@@ -117,11 +123,29 @@ export async function runHighSpeedBatch(params: {
     throw new Error('No active AI API keys configured. Add a Gemini or free model API key first.');
   }
 
-  const concurrency = Math.min(10, Math.max(3, pool.length * 3));
+  // Keep single-key concurrency conservative so free-tier RPM/burst limits aren't tripped at t=0
+  if (pool.length === 1) {
+    const strictBurstProviders = new Set([
+      'openai',
+      'mistral',
+      'openrouter',
+      'github',
+      'huggingface',
+      'nvidia',
+      'sambanova',
+      'fireworks',
+      'together',
+    ]);
+    pool[0].maxInFlight = strictBurstProviders.has(pool[0].providerId) ? 1 : 2;
+  }
+
+  const concurrency = pool.length === 1 ? pool[0].maxInFlight : Math.min(10, Math.max(3, pool.length * 3));
+  let lastExhaustedReason = '';
+  let lastCooldownLogAt = 0;
   callbacks.onLog(
     makeLog(
       'info',
-      `Batch started: ${files.length} images · ${pool.length} active route(s) · ${concurrency} workers (fastest-route priority)`
+      `Batch started: ${files.length} images · ${pool.length} active route(s) · ${concurrency} worker${concurrency > 1 ? 's' : ''} (fastest-route priority)`
     )
   );
 
@@ -165,9 +189,10 @@ export async function runHighSpeedBatch(params: {
     return Math.min(...ready.map((k) => k.avgLatencyMs ?? 1600));
   };
 
-  const pickAvailableKey = (): { key: InternalKeyState | null; waitMs: number } => {
+  const pickAvailableKey = (): { key: InternalKeyState | null; waitMs: number; busyWait?: boolean } => {
     const now = Date.now();
     const ready: InternalKeyState[] = [];
+    let hasReadyAtCapacity = false;
 
     for (const candidate of pool) {
       if (candidate.status === 'exhausted') continue;
@@ -179,7 +204,11 @@ export async function runHighSpeedBatch(params: {
         candidate.status = 'ready';
         callbacks.onKeyStatusChange(candidate.id, { status: 'ready', cooldownUntil: 0 });
       }
-      ready.push(candidate);
+      if (candidate.inFlight < candidate.maxInFlight) {
+        ready.push(candidate);
+      } else {
+        hasReadyAtCapacity = true;
+      }
     }
 
     if (ready.length > 0) {
@@ -190,6 +219,10 @@ export async function runHighSpeedBatch(params: {
         return scoreA - scoreB;
       });
       return { key: ready[0], waitMs: 0 };
+    }
+
+    if (hasReadyAtCapacity) {
+      return { key: null, waitMs: 300, busyWait: true };
     }
 
     const cooling = pool
@@ -234,11 +267,17 @@ export async function runHighSpeedBatch(params: {
         rateLimitWaits < maxRateLimitWaits
       ) {
         const picked = pickAvailableKey();
+        if (picked.busyWait) {
+          await sleep(picked.waitMs, signal);
+          continue;
+        }
         const activeKey = picked.key;
 
         if (!activeKey) {
           fatalAuthStop = true;
-          lastError = 'All connected API keys failed authentication (401/403).';
+          lastError =
+            lastExhaustedReason ||
+            'All connected API keys failed authentication or ran out of quota/credits.';
           break;
         }
 
@@ -294,6 +333,7 @@ export async function runHighSpeedBatch(params: {
             modelUsed?: string;
             error?: string;
             rateLimited?: boolean;
+            quotaExhausted?: boolean;
             authError?: boolean;
             retryAfterMs?: number;
           } = {};
@@ -306,12 +346,13 @@ export async function runHighSpeedBatch(params: {
 
           if (!response.ok || !payload.metadata) {
             totalRetries++;
-            const errMsg = payload.error || rawText.slice(0, 120) || `HTTP ${response.status}`;
+            const errMsg = payload.error || rawText.slice(0, 180) || `HTTP ${response.status}`;
             lastError = errMsg;
 
             if (payload.authError || response.status === 401) {
               activeKey.status = 'exhausted';
               activeKey.lastError = errMsg;
+              lastExhaustedReason = `${activeKey.label}: ${errMsg}`;
               callbacks.onKeyStatusChange(activeKey.id, {
                 status: 'exhausted',
                 lastError: errMsg,
@@ -319,23 +360,45 @@ export async function runHighSpeedBatch(params: {
               callbacks.onLog(
                 makeLog(
                   'warn',
-                  `Key "${activeKey.label}" failed auth (${response.status}) — switching to next model`
+                  `Key "${activeKey.label}" failed auth (${response.status}): ${errMsg.slice(0, 120)}`
                 )
               );
               errorAttempts++;
-            } else if (payload.rateLimited || response.status === 429 || response.status === 402) {
+            } else if (payload.quotaExhausted || response.status === 402) {
+              activeKey.status = 'exhausted';
+              activeKey.lastError = errMsg;
+              lastExhaustedReason = `${activeKey.label}: ${errMsg}`;
+              callbacks.onKeyStatusChange(activeKey.id, {
+                status: 'exhausted',
+                lastError: errMsg,
+              });
+              callbacks.onLog(
+                makeLog(
+                  'error',
+                  `${activeKey.label} has no quota/credits: ${errMsg.slice(0, 140)}`
+                )
+              );
+              errorAttempts++;
+            } else if (payload.rateLimited || response.status === 429) {
               rateLimitWaits++;
-              activeKey.consecutive429s = Math.min(4, activeKey.consecutive429s + 1);
+              // Throttle concurrency on this key to 1 after any rate limit so bursts stop
+              activeKey.maxInFlight = 1;
+              const now = Date.now();
+              // Avoid triple-escalating consecutive429s when multiple in-flight requests from the same burst fail together
+              if (now - activeKey.lastCooldownSetAt > 2500) {
+                activeKey.consecutive429s = Math.min(4, activeKey.consecutive429s + 1);
+                activeKey.lastCooldownSetAt = now;
+              }
               const computedCooldown =
                 payload.retryAfterMs ||
-                Math.min(60000, 10000 * Math.pow(1.8, activeKey.consecutive429s - 1));
+                Math.min(60000, 8000 * Math.pow(1.75, Math.max(0, activeKey.consecutive429s - 1)));
 
               activeKey.status = 'cooldown';
-              activeKey.cooldownUntil = Date.now() + computedCooldown;
+              activeKey.cooldownUntil = Math.max(activeKey.cooldownUntil || 0, now + computedCooldown);
               callbacks.onKeyStatusChange(activeKey.id, {
                 status: 'cooldown',
                 cooldownUntil: activeKey.cooldownUntil,
-                lastError: `Rate limit (${Math.round(computedCooldown / 1000)}s cooldown)`,
+                lastError: errMsg,
               });
 
               if (hasFasterReadyRoute(activeKey.id, 60000)) {
@@ -346,14 +409,17 @@ export async function runHighSpeedBatch(params: {
                   )
                 );
               } else {
-                callbacks.onLog(
-                  makeLog(
-                    'warn',
-                    `Rate limit reached — pausing ${Math.round(
-                      computedCooldown / 1000
-                    )}s before resuming ${file.name}`
-                  )
-                );
+                if (now - lastCooldownLogAt > 2000) {
+                  lastCooldownLogAt = now;
+                  callbacks.onLog(
+                    makeLog(
+                      'warn',
+                      `${activeKey.label} rate-limited (${errMsg.slice(0, 90)}) — pausing ${Math.round(
+                        computedCooldown / 1000
+                      )}s`
+                    )
+                  );
+                }
                 await sleep(computedCooldown, signal);
               }
             } else {
@@ -364,7 +430,7 @@ export async function runHighSpeedBatch(params: {
               callbacks.onLog(
                 makeLog(
                   'warn',
-                  `Retry #${errorAttempts} for ${file.name} (${errMsg.slice(0, 80)})`
+                  `Retry #${errorAttempts} for ${file.name} (${errMsg.slice(0, 100)})`
                 )
               );
               await sleep(backoff, signal);
@@ -556,7 +622,8 @@ export async function runHighSpeedBatch(params: {
     retries: totalRetries,
     durationSeconds,
     fatalError: fatalAuthStop
-      ? 'All connected API keys failed authentication. Partial results were kept.'
+      ? lastExhaustedReason ||
+        'All connected API keys failed authentication or ran out of quota/credits.'
       : undefined,
   };
 }

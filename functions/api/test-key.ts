@@ -16,19 +16,12 @@ const PROVIDER_ENDPOINTS: Record<string, string> = {
   openai: 'https://api.openai.com/v1/chat/completions',
 };
 
-const PROVIDER_MODELS_LIST_ENDPOINTS: Record<string, string> = {
-  groq: 'https://api.groq.com/openai/v1/models',
-  mistral: 'https://api.mistral.ai/v1/models',
-  together: 'https://api.together.xyz/v1/models',
-  fireworks: 'https://api.fireworks.ai/inference/v1/models',
-  openai: 'https://api.openai.com/v1/models',
-};
-
 const GEMINI_FALLBACK_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-4-hydrogen',
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.0-flash',
 ];
 
 const UA_HEADER = { 'User-Agent': 'FizainMetadata/1.0' };
@@ -48,10 +41,56 @@ function resolveUpstreamModelName(providerId: string, modelId?: string, customMo
   return id;
 }
 
+function getCandidateModels(providerId: string, resolvedModelName: string): string[] {
+  if (providerId === 'openai') {
+    return Array.from(new Set([resolvedModelName, 'gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o']));
+  }
+  if (providerId === 'openrouter') {
+    return Array.from(
+      new Set([
+        resolvedModelName,
+        'google/gemma-4-31b-it:free',
+        'google/gemma-4-26b-a4b-it:free',
+        'nvidia/nemotron-3.5-super-vl:free',
+      ])
+    );
+  }
+  if (providerId === 'mistral') {
+    return Array.from(new Set([resolvedModelName, 'pixtral-12b-latest', 'mistral-small-latest']));
+  }
+  if (providerId === 'groq') {
+    return Array.from(
+      new Set([
+        resolvedModelName,
+        'meta-llama/llama-4-scout-17b-16e-instruct',
+        'meta-llama/llama-4-maverick-17b-128e-instruct',
+      ])
+    );
+  }
+  if (providerId === 'nvidia') {
+    return Array.from(
+      new Set([resolvedModelName, 'google/gemma-3-12b-it', 'nvidia/nemotron-3.5-super-vl-120b-a12b'])
+    );
+  }
+  if (providerId === 'huggingface') {
+    return Array.from(new Set([resolvedModelName, 'Qwen/Qwen3.5-9B', 'google/gemma-4-31B-it']));
+  }
+  if (providerId === 'fireworks') {
+    return Array.from(
+      new Set([
+        resolvedModelName,
+        'accounts/fireworks/models/qwen3-vl-30b-a3b-instruct',
+        'accounts/fireworks/models/qwen3-vl-8b-instruct',
+      ])
+    );
+  }
+  return [resolvedModelName];
+}
+
 function extractErrorMessage(rawText: string, fallbackStatus: string): string {
   try {
     const parsed = JSON.parse(rawText) as {
-      error?: { message?: string } | string;
+      error?: { message?: string; code?: string } | string;
       message?: string;
     };
     if (typeof parsed.error === 'object' && parsed.error?.message) {
@@ -62,7 +101,14 @@ function extractErrorMessage(rawText: string, fallbackStatus: string): string {
   } catch {
     // ignore non-json
   }
-  return rawText.slice(0, 200) || fallbackStatus;
+  return rawText.slice(0, 220) || fallbackStatus;
+}
+
+function isPermanentQuotaError(status: number, errMsg: string): boolean {
+  if (status === 402) return true;
+  return /insufficient_quota|exceeded your current quota|check your plan and billing|billing_hard_limit|credit balance|out of credits|payment required|spend limit|account.*deactivated/i.test(
+    errMsg
+  );
 }
 
 async function testGeminiKey(apiKey: string, requestedModel: string): Promise<Response> {
@@ -81,6 +127,7 @@ async function testGeminiKey(apiKey: string, requestedModel: string): Promise<Re
       body: JSON.stringify({
         contents: [{ parts: [{ text: 'Reply with OK' }] }],
       }),
+      signal: AbortSignal.timeout(15000),
     });
 
     if (res.ok) {
@@ -91,13 +138,13 @@ async function testGeminiKey(apiKey: string, requestedModel: string): Promise<Re
     const raw = await res.text().catch(() => '');
     lastError = extractErrorMessage(raw, res.statusText || `HTTP ${res.status}`);
 
-    if (res.status === 429) {
-      return Response.json({ ok: true, model, rateLimited: true });
-    }
-
-    if (res.status !== 404) {
+    const isInvalidKey =
+      res.status === 401 ||
+      (res.status === 403 && /API_KEY_INVALID|PERMISSION_DENIED/i.test(lastError));
+    if (isInvalidKey) {
       break;
     }
+    // For 404 or 429 (e.g. limit: 0 on preview model), try the next Gemini fallback model
   }
 
   return Response.json({ ok: false, error: lastError }, { status: lastStatus });
@@ -138,7 +185,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       return Response.json({ ok: false, error: 'Missing API key' }, { status: 400 });
     }
 
-    // OpenRouter dedicated key verification endpoint (avoids false failures when a specific :free slug is busy)
+    // OpenRouter dedicated key check first (fast fail on bad keys)
     if (providerId === 'openrouter') {
       const keyCheck = await fetch('https://openrouter.ai/api/v1/auth/key', {
         method: 'GET',
@@ -146,6 +193,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
           Authorization: `Bearer ${trimmedKey}`,
           ...UA_HEADER,
         },
+        signal: AbortSignal.timeout(15000),
       });
       if (!keyCheck.ok) {
         const raw = await keyCheck.text().catch(() => '');
@@ -157,7 +205,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       return Response.json({ ok: true, model: modelId || 'openrouter/free' });
     }
 
-    // Hugging Face dedicated token verification endpoint
+    // Hugging Face token verification
     if (providerId === 'huggingface') {
       const whoami = await fetch('https://huggingface.co/api/whoami-v2', {
         method: 'GET',
@@ -165,6 +213,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
           Authorization: `Bearer ${trimmedKey}`,
           ...UA_HEADER,
         },
+        signal: AbortSignal.timeout(15000),
       });
       if (!whoami.ok) {
         const raw = await whoami.text().catch(() => '');
@@ -173,41 +222,6 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
           { status: whoami.status }
         );
       }
-      return Response.json({
-        ok: true,
-        model: resolveUpstreamModelName('huggingface', modelId),
-      });
-    }
-
-    // GitHub Models verification
-    if (providerId === 'github') {
-      const ghModel = resolveUpstreamModelName('github', modelId) || 'openai/gpt-4o-mini';
-      const ghRes = await fetch('https://models.github.ai/inference/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/vnd.github+json',
-          Authorization: `Bearer ${trimmedKey}`,
-          ...UA_HEADER,
-        },
-        body: JSON.stringify({
-          model: ghModel,
-          messages: [{ role: 'user', content: 'Reply with OK' }],
-          max_tokens: 10,
-        }),
-      });
-
-      if (ghRes.ok || ghRes.status === 429) {
-        return Response.json({ ok: true, model: ghModel });
-      }
-
-      const raw = await ghRes.text().catch(() => '');
-      const errMsg = extractErrorMessage(raw, ghRes.statusText);
-      const hint =
-        ghRes.status === 401 || ghRes.status === 403
-          ? ' (Ensure your GitHub PAT has "Models: Read-only" permission)'
-          : '';
-      return Response.json({ ok: false, error: `${errMsg}${hint}` }, { status: ghRes.status });
     }
 
     let endpoint = PROVIDER_ENDPOINTS[String(providerId)];
@@ -227,53 +241,55 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       modelId,
       customModelName
     );
+    const candidates = getCandidateModels(String(providerId), resolvedModelName);
 
-    // Step 1: Verify key against auth-gated /models endpoint where supported
-    const modelsEndpoint = PROVIDER_MODELS_LIST_ENDPOINTS[String(providerId)];
-    if (modelsEndpoint) {
-      const mRes = await fetch(modelsEndpoint, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${trimmedKey}`,
-          ...UA_HEADER,
-        },
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${trimmedKey}`,
+      ...UA_HEADER,
+    };
+    if (providerId === 'github') {
+      headers['Accept'] = 'application/vnd.github+json';
+    }
+
+    let lastStatus = 500;
+    let lastError = 'Connection test failed';
+
+    // Run an actual tiny completion check so billing/quota errors (like OpenAI insufficient_quota) are caught immediately
+    for (const candidate of candidates) {
+      const upstream = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: candidate,
+          messages: [{ role: 'user', content: 'Reply with OK' }],
+          max_tokens: 5,
+        }),
+        signal: AbortSignal.timeout(15000),
       });
-      if (mRes.status === 401 || mRes.status === 403) {
-        const raw = await mRes.text().catch(() => '');
-        return Response.json(
-          { ok: false, error: extractErrorMessage(raw, `Invalid ${providerId} API key`) },
-          { status: mRes.status }
-        );
+
+      if (upstream.ok) {
+        return Response.json({ ok: true, model: candidate });
       }
-      if (mRes.ok) {
-        return Response.json({ ok: true, model: resolvedModelName });
+
+      lastStatus = upstream.status;
+      const txt = await upstream.text().catch(() => '');
+      lastError = extractErrorMessage(txt, upstream.statusText || `HTTP ${upstream.status}`);
+
+      if (isPermanentQuotaError(lastStatus, lastError) || lastStatus === 401) {
+        break;
+      }
+      if (providerId === 'github' && (lastStatus === 401 || lastStatus === 403)) {
+        lastError = `${lastError} (Ensure your GitHub PAT has "Models: Read-only" permission)`;
+        break;
+      }
+      if (providerId === 'huggingface' && (lastStatus === 401 || lastStatus === 403)) {
+        lastError = `${lastError} (Enable "Make calls to Inference Providers" permission on your HF token)`;
+        break;
       }
     }
 
-    // Step 2: Direct chat completion verification (for custom or providers without /models)
-    const upstream = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${trimmedKey}`,
-        ...UA_HEADER,
-      },
-      body: JSON.stringify({
-        model: resolvedModelName,
-        messages: [{ role: 'user', content: 'Reply with OK' }],
-        max_tokens: 10,
-      }),
-    });
-
-    if (upstream.ok || upstream.status === 429) {
-      return Response.json({ ok: true, model: resolvedModelName });
-    }
-
-    const txt = await upstream.text().catch(() => '');
-    return Response.json(
-      { ok: false, error: extractErrorMessage(txt, upstream.statusText) },
-      { status: upstream.status }
-    );
+    return Response.json({ ok: false, error: lastError }, { status: lastStatus });
   } catch (err: unknown) {
     return Response.json(
       { ok: false, error: err instanceof Error ? err.message : String(err) },

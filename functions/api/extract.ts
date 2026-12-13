@@ -21,6 +21,7 @@ const GEMINI_FALLBACK_MODELS = [
   'gemini-4-hydrogen',
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.0-flash',
 ];
 
 const UA_HEADER = { 'User-Agent': 'FizainMetadata/1.0' };
@@ -276,13 +277,24 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
         };
         lastError = errBody?.error?.message || upstream.statusText || `HTTP ${upstream.status}`;
 
-        if (upstream.status !== 404) {
+        const isInvalidKey =
+          upstream.status === 401 ||
+          (upstream.status === 403 && /API_KEY_INVALID|PERMISSION_DENIED/i.test(lastError));
+        if (isInvalidKey) {
+          break;
+        }
+        // On 404 or 429 (e.g. model-specific quota limit: 0), try the next Gemini fallback model
+        if (upstream.status !== 404 && upstream.status !== 429 && upstream.status < 500) {
           break;
         }
       }
 
+      const quotaExhausted = /billing|spending cap|insufficient_quota|credit balance|out of credits/i.test(
+        lastError
+      );
       const rateLimited =
-        lastStatus === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(lastError);
+        !quotaExhausted &&
+        (lastStatus === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(lastError));
       const authError =
         lastStatus === 401 ||
         lastStatus === 403 ||
@@ -291,8 +303,9 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       return Response.json(
         {
           error: lastError.slice(0, 240),
-          retryable: !authError,
+          retryable: !authError && !quotaExhausted,
           rateLimited,
+          quotaExhausted,
           authError,
           retryAfterMs: lastRetryAfterMs,
         },
@@ -366,20 +379,46 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
     }
 
     const modelCandidates =
-      providerId === 'openrouter' && resolvedModelName !== 'openrouter/free'
-        ? [resolvedModelName, 'openrouter/free']
-        : providerId === 'mistral' && resolvedModelName === 'pixtral-12b-2409'
-          ? ['pixtral-12b-2409', 'pixtral-12b-latest', 'mistral-small-latest']
-          : providerId === 'groq' &&
-              resolvedModelName === 'meta-llama/llama-4-maverick-17b-128e-instruct'
-            ? [resolvedModelName, 'meta-llama/llama-4-scout-17b-16e-instruct']
-            : providerId === 'nvidia'
-              ? Array.from(new Set([resolvedModelName, 'google/gemma-3-12b-it', 'nvidia/nemotron-3.5-super-vl-120b-a12b']))
-              : providerId === 'huggingface'
-                ? Array.from(new Set([resolvedModelName, 'Qwen/Qwen3.5-9B', 'google/gemma-4-31B-it']))
-                : providerId === 'fireworks'
-                  ? Array.from(new Set([resolvedModelName, 'accounts/fireworks/models/qwen3-vl-8b-instruct']))
-                  : [resolvedModelName];
+      providerId === 'openai'
+        ? Array.from(new Set([resolvedModelName, 'gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o']))
+        : providerId === 'openrouter'
+          ? Array.from(
+              new Set([
+                resolvedModelName,
+                'google/gemma-4-31b-it:free',
+                'google/gemma-4-26b-a4b-it:free',
+                'nvidia/nemotron-3.5-super-vl:free',
+              ])
+            )
+          : providerId === 'mistral'
+            ? Array.from(new Set([resolvedModelName, 'pixtral-12b-latest', 'mistral-small-latest']))
+            : providerId === 'groq'
+              ? Array.from(
+                  new Set([
+                    resolvedModelName,
+                    'meta-llama/llama-4-scout-17b-16e-instruct',
+                    'meta-llama/llama-4-maverick-17b-128e-instruct',
+                  ])
+                )
+              : providerId === 'nvidia'
+                ? Array.from(
+                    new Set([
+                      resolvedModelName,
+                      'google/gemma-3-12b-it',
+                      'nvidia/nemotron-3.5-super-vl-120b-a12b',
+                    ])
+                  )
+                : providerId === 'huggingface'
+                  ? Array.from(new Set([resolvedModelName, 'Qwen/Qwen3.5-9B', 'google/gemma-4-31B-it']))
+                  : providerId === 'fireworks'
+                    ? Array.from(
+                        new Set([
+                          resolvedModelName,
+                          'accounts/fireworks/models/qwen3-vl-30b-a3b-instruct',
+                          'accounts/fireworks/models/qwen3-vl-8b-instruct',
+                        ])
+                      )
+                    : [resolvedModelName];
 
     let upstreamRes: Response | null = null;
     let errText = '';
@@ -415,22 +454,46 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
 
       if (upstreamRes.ok) break;
       errText = await upstreamRes.text().catch(() => '');
-      if (upstreamRes.status !== 404 && upstreamRes.status !== 400 && upstreamRes.status !== 410) break;
+      const isBillingOrQuotaStop =
+        upstreamRes.status === 402 ||
+        upstreamRes.status === 401 ||
+        /insufficient_quota|exceeded your current quota|billing_hard_limit|credit balance|out of credits/i.test(
+          errText
+        );
+      if (isBillingOrQuotaStop) break;
+      if (
+        upstreamRes.status !== 404 &&
+        upstreamRes.status !== 400 &&
+        upstreamRes.status !== 410 &&
+        upstreamRes.status !== 429 &&
+        upstreamRes.status !== 502 &&
+        upstreamRes.status !== 503
+      ) {
+        break;
+      }
     }
 
     if (!upstreamRes || !upstreamRes.ok) {
       const status = upstreamRes?.status || 500;
       const retryAfterMs = upstreamRes ? parseRetryAfterMs(upstreamRes.headers) : undefined;
-      const isQuotaOrRate =
-        status === 429 || status === 402 || /quota|rate|limit|exhausted|credit/i.test(errText);
+      const isPermanentBillingOrQuota =
+        status === 402 ||
+        /insufficient_quota|exceeded your current quota|check your plan and billing|billing_hard_limit|credit balance|out of credits|payment required|spend limit/i.test(
+          errText
+        );
+      const isRateLimited =
+        !isPermanentBillingOrQuota &&
+        (status === 429 ||
+          /rate.?limit|too many requests|tokens per min|requests per min|RPM|TPM/i.test(errText));
       const isAuthErr = status === 401 || status === 403;
       return Response.json(
         {
           error: `Provider ${providerId} (${status}): ${
-            errText.slice(0, 180) || upstreamRes?.statusText || 'Error'
+            errText.slice(0, 200) || upstreamRes?.statusText || 'Error'
           }`,
-          retryable: status >= 500 || status === 429 || status === 408,
-          rateLimited: isQuotaOrRate,
+          retryable: !isAuthErr && !isPermanentBillingOrQuota && (status >= 500 || isRateLimited || status === 408),
+          rateLimited: isRateLimited,
+          quotaExhausted: isPermanentBillingOrQuota,
           authError: isAuthErr,
           retryAfterMs,
         },

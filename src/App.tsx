@@ -403,6 +403,11 @@ function WorkspaceApp() {
     const controller = new AbortController();
     abortRef.current = controller;
     setIsProcessing(true);
+    setConnectedKeys((prev) =>
+      prev.map((k) =>
+        k.enabled ? { ...k, status: 'ready', cooldownUntil: 0, lastError: undefined } : k
+      )
+    );
     const baseProcessed = appendToExisting ? results.length : 0;
     const baseRetries = appendToExisting ? retriesCount : 0;
     if (!appendToExisting) {

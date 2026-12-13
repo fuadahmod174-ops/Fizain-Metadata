@@ -324,10 +324,18 @@ export function ModelPoolSection({
                   }`}
                 {k.status === 'cooldown' && (
                   <span className="inline-flex items-center gap-1">
-                    <Clock className="w-3 h-3" /> Swap
+                    <Clock className="w-3 h-3" />{' '}
+                    {connectedKeys.filter((x) => x.enabled && x.status !== 'exhausted').length > 1
+                      ? 'Swap'
+                      : 'Wait'}
                   </span>
                 )}
-                {k.status === 'exhausted' && 'Auth Err'}
+                {k.status === 'exhausted' &&
+                  (/quota|credit|billing|402|balance|insufficient_quota|spend/i.test(
+                    k.lastError || ''
+                  )
+                    ? 'No Credits'
+                    : 'Auth Err')}
                 {k.status === 'error' && 'Retry'}
               </span>
               <button
