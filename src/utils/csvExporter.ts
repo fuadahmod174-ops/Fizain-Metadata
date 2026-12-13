@@ -142,11 +142,16 @@ function toCsvRow(cells: Array<string | number>, delimiter = ','): string {
   return cells.map((cell) => escapeCsvCell(cell, delimiter)).join(delimiter);
 }
 
-function mergeAiTags(tags: string[], maxCount: number, isGenerativeAi?: boolean): string[] {
+function mergeAiTags(
+  tags: string[],
+  maxCount: number,
+  isGenerativeAi?: boolean,
+  requiredAiTags: string[] = ['ai generated', 'generative ai']
+): string[] {
   if (!isGenerativeAi) return tags.slice(0, maxCount);
   const merged = [...tags];
-  for (const aiTag of ['ai generated', 'generative ai']) {
-    if (!merged.some((t) => t.toLowerCase() === aiTag)) {
+  for (const aiTag of requiredAiTags) {
+    if (!merged.some((t) => t.toLowerCase() === aiTag.toLowerCase())) {
       if (merged.length < maxCount) {
         merged.push(aiTag);
       } else {
@@ -253,7 +258,12 @@ export function buildPlatformCsvContent(
     case 'freepik': {
       rows.push(toCsvRow(['File name', 'Title', 'Keywords', 'Prompt', 'Model'], ';'));
       for (const { item, fname } of uniqueItems) {
-        const tags = mergeAiTags(item.tags, 50, isGenerativeAi);
+        // Freepik CSV uses _ai_generated + Prompt + Model to auto-flag AI-generated submissions
+        const tags = mergeAiTags(item.tags, 50, isGenerativeAi, [
+          '_ai_generated',
+          'ai generated',
+          'generative ai',
+        ]);
         const promptValue = isGenerativeAi
           ? (item.prompt || item.description || item.title).slice(0, 300)
           : '';
@@ -305,14 +315,17 @@ export function buildPlatformCsvContent(
       );
       for (const { item, fname } of uniqueItems) {
         const tags = mergeAiTags(item.tags, 50, isGenerativeAi);
+        const cat1 = isGenerativeAi ? 'Illustrations & Clipart' : item.category;
+        const cat2 = isGenerativeAi ? 'Generative AI' : '';
+        const cat3 = isGenerativeAi ? item.category : '';
         rows.push(
           toCsvRow([
             fname,
             item.title.slice(0, 180),
             item.description.slice(0, 300),
-            item.category,
-            '',
-            '',
+            cat1,
+            cat2,
+            cat3,
             tags.join(', '),
           ])
         );
@@ -331,11 +344,16 @@ export function buildPlatformCsvContent(
           'Content Type',
           'Category',
           'Generative AI',
+          'Prompt',
+          'AI Model',
         ])
       );
       for (const { item, fname } of uniqueItems) {
         const finalType = isVectorFormat ? 'Vector' : item.contentType;
         const tags = mergeAiTags(item.tags, 50, isGenerativeAi);
+        const promptValue = isGenerativeAi
+          ? (item.prompt || item.description || item.title).slice(0, 300)
+          : '';
         rows.push(
           toCsvRow([
             fname,
@@ -345,6 +363,8 @@ export function buildPlatformCsvContent(
             finalType,
             item.category,
             isGenerativeAi ? 'Yes' : 'No',
+            promptValue,
+            isGenerativeAi ? aiModelName : '',
           ])
         );
       }

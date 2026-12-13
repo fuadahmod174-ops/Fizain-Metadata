@@ -423,7 +423,7 @@ export function FolderExportSection({
           >
             {targetFormat === 'original'
               ? isGenerativeAi
-                ? 'Generative AI enabled: fills Freepik Prompt & Model, tags AI assets, and keeps exact original filenames. On Adobe Stock, check "Created using generative AI tools" after CSV import.'
+                ? 'CSV auto-marks Generative AI where supported (Freepik _ai_generated + Prompt + Model, Dreamstime Generative AI category, Shutterstock Illustration). Adobe Stock & Vecteezy CSV formats have no AI column — check their portal AI box after import.'
                 : 'Keeps your exact uploaded filenames in the CSV. Upload the same files to Adobe Stock/portals before submitting the CSV.'
               : `Rewrites CSV filenames to .${targetFormat} — only use this if the assets uploaded to Adobe Stock/portals end in .${targetFormat} (otherwise switch to Original).`}
           </p>

@@ -674,6 +674,9 @@ function WorkspaceApp() {
           onUpdateItemTitle={(id, newTitle) =>
             setResults((prev) => prev.map((r) => (r.id === id ? { ...r, title: newTitle } : r)))
           }
+          onUpdateItemPrompt={(id, newPrompt) =>
+            setResults((prev) => prev.map((r) => (r.id === id ? { ...r, prompt: newPrompt } : r)))
+          }
           onRemoveResultItem={(id) =>
             setResults((prev) => prev.filter((r) => r.id !== id))
           }
