@@ -290,11 +290,11 @@ export async function runHighSpeedBatch(params: {
         const onParentAbort = () => reqController.abort();
         signal.addEventListener('abort', onParentAbort, { once: true });
 
-        // If a faster model is ready, cut off slow requests after ~9.5s and switch to the faster model
+        // If a faster model is ready, cut off stalled requests after ~18s and switch to the faster model
         const fastestOther = getFastestReadyLatency(activeKey.id);
         const canPreemptSlow =
-          fastestOther !== null && fastestOther < 4500 && slowSwitches < maxSlowSwitches;
-        const timeoutMs = canPreemptSlow ? Math.max(8500, Math.min(12000, fastestOther * 4.5)) : 40000;
+          fastestOther !== null && fastestOther < 5000 && slowSwitches < maxSlowSwitches;
+        const timeoutMs = canPreemptSlow ? Math.max(18000, Math.min(26000, fastestOther * 6)) : 40000;
 
         let timedOutAsSlow = false;
         const reqTimeout = window.setTimeout(() => {

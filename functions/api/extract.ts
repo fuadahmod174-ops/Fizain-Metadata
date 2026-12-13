@@ -382,14 +382,21 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       providerId === 'openai'
         ? Array.from(new Set([resolvedModelName, 'gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o']))
         : providerId === 'openrouter'
-          ? Array.from(
-              new Set([
-                resolvedModelName,
-                'google/gemma-4-31b-it:free',
+          ? resolvedModelName === 'openrouter/free'
+            ? [
                 'google/gemma-4-26b-a4b-it:free',
+                'google/gemma-4-31b-it:free',
                 'nvidia/nemotron-3.5-super-vl:free',
-              ])
-            )
+                'openrouter/free',
+              ]
+            : Array.from(
+                new Set([
+                  resolvedModelName,
+                  'google/gemma-4-26b-a4b-it:free',
+                  'google/gemma-4-31b-it:free',
+                  'nvidia/nemotron-3.5-super-vl:free',
+                ])
+              )
           : providerId === 'mistral'
             ? Array.from(new Set([resolvedModelName, 'pixtral-12b-latest', 'mistral-small-latest']))
             : providerId === 'groq'
@@ -409,16 +416,66 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
                     ])
                   )
                 : providerId === 'huggingface'
-                  ? Array.from(new Set([resolvedModelName, 'Qwen/Qwen3.5-9B', 'google/gemma-4-31B-it']))
+                  ? Array.from(
+                      new Set([
+                        resolvedModelName,
+                        'Qwen/Qwen3.5-9B',
+                        'Qwen/Qwen3-VL-8B-Instruct',
+                        'google/gemma-4-31B-it',
+                        'google/gemma-3-27b-it',
+                      ])
+                    )
                   : providerId === 'fireworks'
                     ? Array.from(
                         new Set([
                           resolvedModelName,
-                          'accounts/fireworks/models/qwen3-vl-30b-a3b-instruct',
+                          'accounts/fireworks/models/qwen3-vl-235b-a22b-instruct',
+                          'accounts/fireworks/models/qwen3-vl-32b-instruct',
+                          'accounts/fireworks/models/qwen2p5-vl-32b-instruct',
                           'accounts/fireworks/models/qwen3-vl-8b-instruct',
                         ])
                       )
                     : [resolvedModelName];
+
+    const supportsJsonMode = ['openai', 'groq', 'mistral', 'github', 'openrouter'].includes(
+      String(providerId)
+    );
+
+    const buildChatBody = (candidate: string, includeOptionalFlags: boolean) => {
+      const imageUrlObj: { url: string; detail?: 'low' } = {
+        url: `data:${safeMime};base64,${imageBase64}`,
+      };
+      if (providerId === 'openai') {
+        imageUrlObj.detail = 'low';
+      }
+      const payload: Record<string, unknown> = {
+        model: candidate,
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: userPrompt },
+              {
+                type: 'image_url',
+                image_url: imageUrlObj,
+              },
+            ],
+          },
+        ],
+        max_tokens: 2600,
+        temperature: 0.2,
+      };
+      if (includeOptionalFlags) {
+        if (supportsJsonMode) {
+          payload.response_format = { type: 'json_object' };
+        }
+        if (providerId === 'openrouter') {
+          payload.reasoning = { enabled: false };
+        }
+      }
+      return payload;
+    };
 
     let upstreamRes: Response | null = null;
     let errText = '';
@@ -429,31 +486,28 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       upstreamRes = await fetch(endpoint, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          model: candidate,
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            {
-              role: 'user',
-              content: [
-                { type: 'text', text: userPrompt },
-                {
-                  type: 'image_url',
-                  image_url: {
-                    url: `data:${safeMime};base64,${imageBase64}`,
-                  },
-                },
-              ],
-            },
-          ],
-          max_tokens: 1200,
-          temperature: 0.2,
-        }),
+        body: JSON.stringify(buildChatBody(candidate, true)),
         signal: AbortSignal.timeout(30000),
       });
 
+      if (!upstreamRes.ok && upstreamRes.status === 400) {
+        const firstErr = await upstreamRes.text().catch(() => '');
+        if (/response_format|reasoning|json_object|unsupported parameter/i.test(firstErr)) {
+          upstreamRes = await fetch(endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(buildChatBody(candidate, false)),
+            signal: AbortSignal.timeout(30000),
+          });
+        } else {
+          errText = firstErr;
+        }
+      }
+
       if (upstreamRes.ok) break;
-      errText = await upstreamRes.text().catch(() => '');
+      if (!errText) {
+        errText = await upstreamRes.text().catch(() => '');
+      }
       const isBillingOrQuotaStop =
         upstreamRes.status === 402 ||
         upstreamRes.status === 401 ||
@@ -471,6 +525,7 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       ) {
         break;
       }
+      errText = '';
     }
 
     if (!upstreamRes || !upstreamRes.ok) {
@@ -501,9 +556,19 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       );
     }
 
-    const data = (await upstreamRes.json()) as {
-      choices?: Array<{ message?: { content?: unknown } }>;
-    };
+    const rawBody = await upstreamRes.text().catch(() => '');
+    let data: { choices?: Array<{ message?: { content?: unknown } }> } | null = null;
+    try {
+      data = JSON.parse(rawBody) as { choices?: Array<{ message?: { content?: unknown } }> };
+    } catch {
+      return Response.json(
+        {
+          error: `Unexpected non-JSON response from ${providerId}: ${rawBody.slice(0, 120)}`,
+          retryable: true,
+        },
+        { status: 502 }
+      );
+    }
     const content = extractMessageText(data?.choices?.[0]?.message?.content);
     if (!content.trim()) {
       return Response.json(

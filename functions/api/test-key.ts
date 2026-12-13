@@ -46,11 +46,19 @@ function getCandidateModels(providerId: string, resolvedModelName: string): stri
     return Array.from(new Set([resolvedModelName, 'gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o']));
   }
   if (providerId === 'openrouter') {
+    if (resolvedModelName === 'openrouter/free') {
+      return [
+        'google/gemma-4-26b-a4b-it:free',
+        'google/gemma-4-31b-it:free',
+        'nvidia/nemotron-3.5-super-vl:free',
+        'openrouter/free',
+      ];
+    }
     return Array.from(
       new Set([
         resolvedModelName,
-        'google/gemma-4-31b-it:free',
         'google/gemma-4-26b-a4b-it:free',
+        'google/gemma-4-31b-it:free',
         'nvidia/nemotron-3.5-super-vl:free',
       ])
     );
@@ -73,13 +81,23 @@ function getCandidateModels(providerId: string, resolvedModelName: string): stri
     );
   }
   if (providerId === 'huggingface') {
-    return Array.from(new Set([resolvedModelName, 'Qwen/Qwen3.5-9B', 'google/gemma-4-31B-it']));
+    return Array.from(
+      new Set([
+        resolvedModelName,
+        'Qwen/Qwen3.5-9B',
+        'Qwen/Qwen3-VL-8B-Instruct',
+        'google/gemma-4-31B-it',
+        'google/gemma-3-27b-it',
+      ])
+    );
   }
   if (providerId === 'fireworks') {
     return Array.from(
       new Set([
         resolvedModelName,
-        'accounts/fireworks/models/qwen3-vl-30b-a3b-instruct',
+        'accounts/fireworks/models/qwen3-vl-235b-a22b-instruct',
+        'accounts/fireworks/models/qwen3-vl-32b-instruct',
+        'accounts/fireworks/models/qwen2p5-vl-32b-instruct',
         'accounts/fireworks/models/qwen3-vl-8b-instruct',
       ])
     );
@@ -202,7 +220,6 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
           { status: keyCheck.status }
         );
       }
-      return Response.json({ ok: true, model: modelId || 'openrouter/free' });
     }
 
     // Hugging Face token verification
@@ -248,14 +265,17 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
       Authorization: `Bearer ${trimmedKey}`,
       ...UA_HEADER,
     };
-    if (providerId === 'github') {
+    if (providerId === 'openrouter') {
+      headers['HTTP-Referer'] = 'https://fizainmetadata.pages.dev';
+      headers['X-Title'] = 'Fizain Metadata';
+    } else if (providerId === 'github') {
       headers['Accept'] = 'application/vnd.github+json';
     }
 
     let lastStatus = 500;
     let lastError = 'Connection test failed';
 
-    // Run an actual tiny completion check so billing/quota errors (like OpenAI insufficient_quota) are caught immediately
+    // Run an actual tiny completion check so billing/quota/privacy errors are caught immediately
     for (const candidate of candidates) {
       const upstream = await fetch(endpoint, {
         method: 'POST',
@@ -268,14 +288,29 @@ export const onRequestPost = async (context: CfContext): Promise<Response> => {
         signal: AbortSignal.timeout(15000),
       });
 
+      const txt = await upstream.text().catch(() => '');
       if (upstream.ok) {
-        return Response.json({ ok: true, model: candidate });
+        try {
+          const parsed = JSON.parse(txt) as { choices?: unknown[] };
+          if (Array.isArray(parsed?.choices)) {
+            return Response.json({ ok: true, model: candidate });
+          }
+        } catch {
+          // Non-JSON 200 OK (e.g. text/plain "OK") is not a valid completion response
+        }
+        lastStatus = 502;
+        lastError = `Provider returned an invalid non-JSON response (${txt.slice(0, 60) || 'empty'})`;
+        break;
       }
 
       lastStatus = upstream.status;
-      const txt = await upstream.text().catch(() => '');
       lastError = extractErrorMessage(txt, upstream.statusText || `HTTP ${upstream.status}`);
 
+      if (providerId === 'openrouter' && /data policy|Free model publication/i.test(lastError)) {
+        lastError =
+          'OpenRouter privacy setting blocks free models: enable "Free model publication" in openrouter.ai/settings/privacy.';
+        break;
+      }
       if (isPermanentQuotaError(lastStatus, lastError) || lastStatus === 401) {
         break;
       }
