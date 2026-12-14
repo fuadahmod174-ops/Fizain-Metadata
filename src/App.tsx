@@ -208,7 +208,6 @@ function WorkspaceApp() {
   const [videoFailedFiles, setVideoFailedFiles] = useState<FailedBatchFile[]>([]);
 
   const [activeJobMode, setActiveJobMode] = useState<WorkspaceMode | null>(null);
-  const [includeEmbeddedMedia, setIncludeEmbeddedMedia] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<{
     done: number;
@@ -676,7 +675,7 @@ function WorkspaceApp() {
         folder,
         mode,
         {
-          includeEmbeddedMedia,
+          includeEmbeddedMedia: true,
           onProgress: (done, total, currentFilename) => {
             setExportProgress({ done, total, currentFilename });
           },
@@ -685,15 +684,13 @@ function WorkspaceApp() {
 
       const embeddedNote =
         outcome.embeddedMediaCount > 0
-          ? ` + ${outcome.embeddedMediaCount} 5★ EXIF ${isVideo ? 'videos' : 'images'}`
+          ? ` + ${outcome.embeddedMediaCount} embedded ${isVideo ? 'videos' : 'images'}`
           : '';
 
       showToast(
-        outcome.formatCount > 1
-          ? `Downloaded ${outcome.formatCount} format folders (${outcome.fileCount} CSVs${embeddedNote}) in ${outcome.downloadName}.`
-          : outcome.mode === 'folder'
-            ? `Downloaded ${outcome.fileCount} CSVs${embeddedNote} in ${outcome.downloadName}.`
-            : `Downloaded ${outcome.downloadName} to Downloads.`
+        outcome.mode === 'folder'
+          ? `Downloaded ${outcome.fileCount} CSVs${embeddedNote} in ${outcome.downloadName}.`
+          : `Downloaded ${outcome.downloadName} to Downloads.`
       );
 
       startAutoCleanCountdown(mode);
@@ -1228,7 +1225,6 @@ function WorkspaceApp() {
           elapsedSeconds={isVideoView ? videoElapsedSeconds : elapsedSeconds}
           isProcessing={activeJobMode === workspaceMode}
           autoCleanSeconds={isVideoView ? videoAutoCleanSeconds : autoCleanSeconds}
-          includeEmbeddedMedia={includeEmbeddedMedia}
           isExporting={isExporting}
           exportProgress={exportProgress}
           logs={isVideoView ? videoLogs : logs}
@@ -1236,7 +1232,6 @@ function WorkspaceApp() {
           targetFormats={isVideoView ? videoTargetFormats : targetFormats}
           selectedPlatforms={isVideoView ? videoSelectedPlatforms : selectedPlatforms}
           recentBatches={recentBatches}
-          onToggleIncludeEmbeddedMedia={setIncludeEmbeddedMedia}
           onRenameAllFromTitles={() => handleRenameAllFromTitles(workspaceMode)}
           onResetFilenamesToOriginal={() => handleResetFilenamesToOriginal(workspaceMode)}
           onResetToOriginalFormat={() =>

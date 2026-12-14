@@ -9,7 +9,6 @@ import {
   Shield,
   RotateCcw,
   AlertTriangle,
-  Star,
   Sparkles,
 } from 'lucide-react';
 import {
@@ -30,7 +29,6 @@ interface DashboardSectionProps {
   elapsedSeconds: number;
   isProcessing: boolean;
   autoCleanSeconds: number | null;
-  includeEmbeddedMedia: boolean;
   isExporting: boolean;
   exportProgress: { done: number; total: number; currentFilename: string } | null;
   logs: LogEntry[];
@@ -38,7 +36,6 @@ interface DashboardSectionProps {
   targetFormats: TargetFormat[];
   selectedPlatforms: StockPlatformId[];
   recentBatches: BatchRecord[];
-  onToggleIncludeEmbeddedMedia: (next: boolean) => void;
   onRenameAllFromTitles: () => void;
   onResetFilenamesToOriginal: () => void;
   onResetToOriginalFormat: () => void;
@@ -62,7 +59,6 @@ export function DashboardSection({
   elapsedSeconds,
   isProcessing,
   autoCleanSeconds,
-  includeEmbeddedMedia,
   isExporting,
   exportProgress,
   logs,
@@ -70,7 +66,6 @@ export function DashboardSection({
   targetFormats,
   selectedPlatforms,
   recentBatches,
-  onToggleIncludeEmbeddedMedia,
   onRenameAllFromTitles,
   onResetFilenamesToOriginal,
   onResetToOriginalFormat,
@@ -116,11 +111,9 @@ export function DashboardSection({
     });
   }, [results, searchQuery, primaryFormat]);
 
-  const activeMediaEmbed = includeEmbeddedMedia && (hasStoredMedia || results.length === 0);
-
   return (
     <section id="dashboard" className="space-y-4">
-      {/* Compact Progress, Metrics & Single CSV + EXIF Export Bar */}
+      {/* Compact Progress, Metrics & Single Folder Download Bar */}
       <div className="surface-3d rounded-xl p-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-mono tabular-nums">
@@ -176,21 +169,6 @@ export function DashboardSection({
 
             <button
               type="button"
-              disabled={isExporting}
-              onClick={() => onToggleIncludeEmbeddedMedia(!includeEmbeddedMedia)}
-              title="Embed 5-star rating, Title, Tags & Comments into each image/video and include them with the CSVs inside the downloaded folder"
-              className={`py-2 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all disabled:opacity-50 ${
-                includeEmbeddedMedia
-                  ? 'bg-emerald-600/20 border border-emerald-500/55 text-emerald-200'
-                  : 'btn-3d-dark text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <Star className={`w-3 h-3 ${includeEmbeddedMedia ? 'fill-amber-400 text-amber-400' : ''}`} />
-              <span>{includeEmbeddedMedia ? '5★ EXIF + Media' : 'CSV Only'}</span>
-            </button>
-
-            <button
-              type="button"
               disabled={
                 isExporting ||
                 results.length === 0 ||
@@ -204,17 +182,15 @@ export function DashboardSection({
               <span>
                 {isExporting
                   ? exportProgress
-                    ? `Embedding ${exportProgress.done}/${exportProgress.total}...`
+                    ? `Preparing ${exportProgress.done}/${exportProgress.total}...`
                     : 'Packaging Folder...'
-                  : targetFormats.length > 1
-                    ? `Download ${targetFormats.length} Format Folders (${
-                        activeMediaEmbed ? 'EXIF + ' : ''
-                      }${targetFormats.length * selectedPlatforms.length} CSVs)`
-                    : activeMediaEmbed
-                      ? `Download Folder (${results.length} EXIF + ${selectedPlatforms.length} CSV)`
-                      : selectedPlatforms.length > 1
-                        ? `Download Folder (${selectedPlatforms.length} CSVs)`
-                        : `Export CSV (${results.length} rows)`}
+                  : hasStoredMedia || results.length === 0
+                    ? `Download Folder (${results.length} files + ${targetFormats.length * selectedPlatforms.length} CSV${
+                        targetFormats.length * selectedPlatforms.length > 1 ? 's' : ''
+                      })`
+                    : targetFormats.length * selectedPlatforms.length > 1
+                      ? `Download Folder (${targetFormats.length * selectedPlatforms.length} CSVs)`
+                      : `Export CSV (${results.length} rows)`}
               </span>
             </button>
           </div>
@@ -307,13 +283,11 @@ export function DashboardSection({
             </div>
           </div>
 
-          {includeEmbeddedMedia && hasStoredMedia && (
+          {hasStoredMedia && (
             <div className="mb-3 rounded-lg px-3 py-2 bg-emerald-950/25 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-200">
               <span>
-                <strong className="font-semibold">Browser Storage Ready:</strong> Downloads include each{' '}
-                {mediaMode === 'video' ? 'video' : 'image'} embedded with{' '}
-                <strong className="text-amber-300">5★ Rating</strong>, Title, Tags &amp; Comments, renamed to match its{' '}
-                <strong className="font-mono">CSV Filename</strong> in the same folder.
+                <strong className="font-semibold">Browser Storage Ready:</strong> Downloads bundle each{' '}
+                {mediaMode === 'video' ? 'video' : 'image'} (embedded with 5-star rating, Title, Tags, Comments &amp; AI-clean metadata) alongside your CSVs in one folder.
               </span>
             </div>
           )}
@@ -343,9 +317,9 @@ export function DashboardSection({
           {targetFormats.length > 1 && (
             <div className="mb-3 rounded-lg px-3 py-2 bg-emerald-950/30 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-200">
               <span>
-                Exporting <strong className="font-semibold">{targetFormats.length} separate format folders</strong> inside ZIP:{' '}
+                Exporting <strong className="font-semibold">{targetFormats.length} formats</strong> together in one download folder:{' '}
                 <span className="font-mono">
-                  {targetFormats.map((f) => (f === 'original' ? 'original/' : `${f}/`)).join(' · ')}
+                  {targetFormats.map((f) => (f === 'original' ? 'original' : `.${f}`)).join(' · ')}
                 </span>
               </span>
               <span className="text-zinc-400">

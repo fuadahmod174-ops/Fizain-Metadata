@@ -840,9 +840,19 @@ async function appendEmbeddedMediaToFolder(params: {
   mediaMode: 'image' | 'video';
   completedOffset: number;
   totalTasks: number;
+  writtenMediaNames?: Set<string>;
   onProgress?: (done: number, total: number, currentFilename: string) => void;
 }): Promise<number> {
-  const { folder, precomputed, format, mediaMode, completedOffset, totalTasks, onProgress } = params;
+  const {
+    folder,
+    precomputed,
+    format,
+    mediaMode,
+    completedOffset,
+    totalTasks,
+    writtenMediaNames,
+    onProgress,
+  } = params;
   const concurrency = mediaMode === 'video' ? 3 : 6;
   let nextIdx = 0;
   let embeddedCount = 0;
@@ -856,28 +866,36 @@ async function appendEmbeddedMediaToFolder(params: {
       const item = row.sourceItem;
 
       if (item.mediaStorageId) {
-        const storedFile = await getMediaFileFromStorage(item.mediaStorageId);
-        if (storedFile) {
-          const mediaFilename = resolveEmbeddedMediaFilename(
-            row.fname,
-            item.originalFilename,
-            format
-          );
-          const embeddedBlob = await embedMetadataIntoMediaFile(
-            storedFile,
-            {
-              title: row.titleFull,
-              description: row.descFull,
-              tags: cleanKeywords(item.tags, 50),
-              category: row.rawCategory,
-              rating: 5,
-              outputFilename: mediaFilename,
-            },
-            mediaMode,
-            format
-          );
-          folder.file(mediaFilename, embeddedBlob);
-          embeddedCount++;
+        const mediaFilename = resolveEmbeddedMediaFilename(
+          row.fname,
+          item.originalFilename,
+          format
+        );
+        const mediaKey = mediaFilename.toLowerCase();
+        const alreadyWritten = writtenMediaNames ? writtenMediaNames.has(mediaKey) : false;
+        if (writtenMediaNames) {
+          writtenMediaNames.add(mediaKey);
+        }
+
+        if (!alreadyWritten) {
+          const storedFile = await getMediaFileFromStorage(item.mediaStorageId);
+          if (storedFile) {
+            const embeddedBlob = await embedMetadataIntoMediaFile(
+              storedFile,
+              {
+                title: row.titleFull,
+                description: row.descFull,
+                tags: cleanKeywords(item.tags, 50),
+                category: row.rawCategory,
+                rating: 5,
+                outputFilename: mediaFilename,
+              },
+              mediaMode,
+              format
+            );
+            folder.file(mediaFilename, embeddedBlob);
+            embeddedCount++;
+          }
         }
       }
 
@@ -926,11 +944,11 @@ export async function downloadSelectedPlatformCsvs(
     new Set(rawFormats.length > 0 ? rawFormats : ['original'])
   );
 
-  const wantsEmbeddedMedia = Boolean(options?.includeEmbeddedMedia);
+  const wantsEmbeddedMedia = options?.includeEmbeddedMedia ?? true;
   const hasAnyStoredMedia =
     wantsEmbeddedMedia && items.some((item) => Boolean(item.mediaStorageId));
 
-  // Single format + single platform + CSV-only -> direct .csv download
+  // Single format + single platform + no stored media -> direct .csv download
   if (!hasAnyStoredMedia && uniqueFormats.length === 1 && platformIds.length === 1) {
     const fmt = uniqueFormats[0];
     const pid = platformIds[0];
@@ -951,61 +969,16 @@ export async function downloadSelectedPlatformCsvs(
   }
 
   const zip = new JSZip();
+  // Always bundle all embedded files and CSVs into one single download folder
+  const singleFolder = zip.folder(safeBase) || zip;
+  const writtenMediaNames = new Set<string>();
   let totalEmbedded = 0;
 
-  if (uniqueFormats.length === 1) {
-    const fmt = uniqueFormats[0];
-    const formatTag = fmt === 'original' ? '' : `_${fmt}`;
-    const precomputed = precomputeCsvRows(items, fmt, mediaMode, hasAnyStoredMedia);
-    const folderInsideZip =
-      zip.folder(
-        hasAnyStoredMedia ? `${safeBase}_exif_csv${formatTag}` : `${safeBase}_csvs${formatTag}`
-      ) || zip;
-
-    for (const pid of platformIds) {
-      const info = platformCatalog.find((p) => p.id === pid);
-      const suffix = info?.fileSuffix ?? pid;
-      const filename = `${safeBase}_${suffix}${formatTag}.csv`;
-      const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode);
-      folderInsideZip.file(filename, content);
-    }
-
-    if (hasAnyStoredMedia) {
-      totalEmbedded = await appendEmbeddedMediaToFolder({
-        folder: folderInsideZip,
-        precomputed,
-        format: fmt,
-        mediaMode,
-        completedOffset: 0,
-        totalTasks: precomputed.length,
-        onProgress: options?.onProgress,
-      });
-    }
-
-    // STORE skips heavy main-thread JS DEFLATE compression so multi-file/4K ZIP downloads are instantaneous
-    const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-    const zipFilename = hasAnyStoredMedia
-      ? `${safeBase}_exif_csv${formatTag}.zip`
-      : `${safeBase}_csvs${formatTag}.zip`;
-    triggerBlobDownload(zipFilename, zipBlob);
-
-    return {
-      mode: 'folder',
-      downloadName: zipFilename,
-      fileCount: platformIds.length,
-      formatCount: 1,
-      embeddedMediaCount: totalEmbedded,
-    };
-  }
-
-  // Multiple filename formats -> create one dedicated folder per format inside the ZIP, containing CSVs + embedded files
   const totalTasks =
     precomputeCsvRows(items, uniqueFormats[0], mediaMode, hasAnyStoredMedia).length * uniqueFormats.length;
   let completedTasks = 0;
 
   for (const fmt of uniqueFormats) {
-    const formatFolderName = fmt === 'original' ? 'original' : fmt;
-    const formatFolder = zip.folder(formatFolderName) || zip;
     const formatTag = fmt === 'original' ? '' : `_${fmt}`;
     const precomputed = precomputeCsvRows(items, fmt, mediaMode, hasAnyStoredMedia);
 
@@ -1014,27 +987,27 @@ export async function downloadSelectedPlatformCsvs(
       const suffix = info?.fileSuffix ?? pid;
       const filename = `${safeBase}_${suffix}${formatTag}.csv`;
       const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode);
-      formatFolder.file(filename, content);
+      singleFolder.file(filename, content);
     }
 
     if (hasAnyStoredMedia) {
       totalEmbedded += await appendEmbeddedMediaToFolder({
-        folder: formatFolder,
+        folder: singleFolder,
         precomputed,
         format: fmt,
         mediaMode,
         completedOffset: completedTasks,
         totalTasks,
+        writtenMediaNames,
         onProgress: options?.onProgress,
       });
       completedTasks += precomputed.length;
     }
   }
 
+  // STORE skips heavy main-thread JS DEFLATE compression so multi-file/4K ZIP downloads are instantaneous
   const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-  const zipFilename = hasAnyStoredMedia
-    ? `${safeBase}_exif_csv_${uniqueFormats.length}_formats.zip`
-    : `${safeBase}_csvs_${uniqueFormats.length}_formats.zip`;
+  const zipFilename = `${safeBase}.zip`;
   triggerBlobDownload(zipFilename, zipBlob);
 
   return {
