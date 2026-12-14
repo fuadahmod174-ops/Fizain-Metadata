@@ -9,6 +9,8 @@ import {
   Shield,
   RotateCcw,
   AlertTriangle,
+  Star,
+  Sparkles,
 } from 'lucide-react';
 import {
   resolveCsvFilename,
@@ -28,11 +30,17 @@ interface DashboardSectionProps {
   elapsedSeconds: number;
   isProcessing: boolean;
   autoCleanSeconds: number | null;
+  includeEmbeddedMedia: boolean;
+  isExporting: boolean;
+  exportProgress: { done: number; total: number; currentFilename: string } | null;
   logs: LogEntry[];
   results: ExtractedMetadataItem[];
   targetFormats: TargetFormat[];
   selectedPlatforms: StockPlatformId[];
   recentBatches: BatchRecord[];
+  onToggleIncludeEmbeddedMedia: (next: boolean) => void;
+  onRenameAllFromTitles: () => void;
+  onResetFilenamesToOriginal: () => void;
   onResetToOriginalFormat: () => void;
   onUpdateItemFilename: (id: string, newFilename: string) => void;
   onUpdateItemTitle: (id: string, newTitle: string) => void;
@@ -54,11 +62,17 @@ export function DashboardSection({
   elapsedSeconds,
   isProcessing,
   autoCleanSeconds,
+  includeEmbeddedMedia,
+  isExporting,
+  exportProgress,
   logs,
   results,
   targetFormats,
   selectedPlatforms,
   recentBatches,
+  onToggleIncludeEmbeddedMedia,
+  onRenameAllFromTitles,
+  onResetFilenamesToOriginal,
   onResetToOriginalFormat,
   onUpdateItemFilename,
   onUpdateItemTitle,
@@ -79,6 +93,14 @@ export function DashboardSection({
       : 0;
 
   const primaryFormat: TargetFormat = targetFormats[0] ?? 'original';
+  const hasStoredMedia = useMemo(
+    () => results.some((r) => Boolean(r.mediaStorageId)),
+    [results]
+  );
+  const hasCustomFilenames = useMemo(
+    () => results.some((r) => Boolean(r.customFilename && r.customFilename.trim().length > 0)),
+    [results]
+  );
 
   const filteredResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -94,9 +116,11 @@ export function DashboardSection({
     });
   }, [results, searchQuery, primaryFormat]);
 
+  const activeMediaEmbed = includeEmbeddedMedia && (hasStoredMedia || results.length === 0);
+
   return (
     <section id="dashboard" className="space-y-4">
-      {/* Compact Progress, Metrics & Single CSV Export Bar */}
+      {/* Compact Progress, Metrics & Single CSV + EXIF Export Bar */}
       <div className="surface-3d rounded-xl p-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-mono tabular-nums">
@@ -142,7 +166,7 @@ export function DashboardSection({
               <button
                 type="button"
                 onClick={onClearSessionNow}
-                title="Clear exported items from browser memory now"
+                title="Clear exported items and browser storage now"
                 className="btn-3d-dark py-2 px-2.5 rounded-lg text-[11px] font-mono tabular-nums text-zinc-300 hover:text-red-300 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Shield className="w-3 h-3 text-red-400" />
@@ -152,17 +176,45 @@ export function DashboardSection({
 
             <button
               type="button"
-              disabled={results.length === 0 || selectedPlatforms.length === 0 || targetFormats.length === 0}
+              disabled={isExporting}
+              onClick={() => onToggleIncludeEmbeddedMedia(!includeEmbeddedMedia)}
+              title="Embed 5-star rating, Title, Tags & Comments into each image/video and include them with the CSVs inside the downloaded folder"
+              className={`py-2 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all disabled:opacity-50 ${
+                includeEmbeddedMedia
+                  ? 'bg-emerald-600/20 border border-emerald-500/55 text-emerald-200'
+                  : 'btn-3d-dark text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Star className={`w-3 h-3 ${includeEmbeddedMedia ? 'fill-amber-400 text-amber-400' : ''}`} />
+              <span>{includeEmbeddedMedia ? '5★ EXIF + Media' : 'CSV Only'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={
+                isExporting ||
+                results.length === 0 ||
+                selectedPlatforms.length === 0 ||
+                targetFormats.length === 0
+              }
               onClick={onDownloadCsvs}
               className="btn-3d-red py-2 px-4 rounded-lg text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>
-                {targetFormats.length > 1
-                  ? `Download ${targetFormats.length} Format Folders (${targetFormats.length * selectedPlatforms.length} CSVs)`
-                  : selectedPlatforms.length > 1
-                    ? `Download Folder (${selectedPlatforms.length} CSVs)`
-                    : `Export CSV (${results.length} rows)`}
+                {isExporting
+                  ? exportProgress
+                    ? `Embedding ${exportProgress.done}/${exportProgress.total}...`
+                    : 'Packaging Folder...'
+                  : targetFormats.length > 1
+                    ? `Download ${targetFormats.length} Format Folders (${
+                        activeMediaEmbed ? 'EXIF + ' : ''
+                      }${targetFormats.length * selectedPlatforms.length} CSVs)`
+                    : activeMediaEmbed
+                      ? `Download Folder (${results.length} EXIF + ${selectedPlatforms.length} CSV)`
+                      : selectedPlatforms.length > 1
+                        ? `Download Folder (${selectedPlatforms.length} CSVs)`
+                        : `Export CSV (${results.length} rows)`}
               </span>
             </button>
           </div>
@@ -220,9 +272,27 @@ export function DashboardSection({
       {results.length > 0 && (
         <div className="surface-3d rounded-xl p-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
               <FileSpreadsheet className="w-4 h-4 text-red-400" />
               <h3 className="text-sm font-bold text-white">Results ({results.length})</h3>
+              <button
+                type="button"
+                onClick={onRenameAllFromTitles}
+                title="Replace original filenames with SEO filenames from each item's AI Title in both the CSV and embedded media files"
+                className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 hover:text-white inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3 h-3 text-red-400" />
+                <span>Rename Files from Titles</span>
+              </button>
+              {hasCustomFilenames && (
+                <button
+                  type="button"
+                  onClick={onResetFilenamesToOriginal}
+                  className="text-[11px] text-zinc-400 hover:text-zinc-200 underline cursor-pointer"
+                >
+                  Reset Original
+                </button>
+              )}
             </div>
 
             <div className="relative w-full sm:w-60">
@@ -236,6 +306,17 @@ export function DashboardSection({
               />
             </div>
           </div>
+
+          {includeEmbeddedMedia && hasStoredMedia && (
+            <div className="mb-3 rounded-lg px-3 py-2 bg-emerald-950/25 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-200">
+              <span>
+                <strong className="font-semibold">Browser Storage Ready:</strong> Downloads include each{' '}
+                {mediaMode === 'video' ? 'video' : 'image'} embedded with{' '}
+                <strong className="text-amber-300">5★ Rating</strong>, Title, Tags &amp; Comments, renamed to match its{' '}
+                <strong className="font-mono">CSV Filename</strong> in the same folder.
+              </span>
+            </div>
+          )}
 
           {targetFormats.length === 1 && primaryFormat !== 'original' && (
             <div className="mb-3 rounded-lg px-3 py-2 bg-amber-950/35 border border-amber-600/35 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">

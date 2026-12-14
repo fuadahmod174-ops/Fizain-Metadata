@@ -93,9 +93,9 @@ function extractErrorMessage(rawText: string, fallbackStatus: string): string {
 
 const SYSTEM_PROMPT = `You are an expert microstock SEO metadata specialist for Adobe Stock, Shutterstock, iStock, and Freepik / Magnific.
 Analyze the provided image and return strictly valid JSON with:
-- "title": Clear, descriptive commercial stock title (40 to 95 characters, no commas, semicolons, quotes, hashtags, or brand names).
-- "description": Detailed, natural commercial description (1 to 2 sentences, 90 to 200 characters).
-- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock keywords ordered by importance (no duplicates, no hashtags).
+- "title": Clear, descriptive commercial stock title (40 to 95 characters, no commas, semicolons, quotes, hashtags, brand names, and NEVER mention AI, "AI generated", "generative", or AI generator names).
+- "description": Detailed, natural commercial description describing purely the visual scene, subject, lighting, and composition (1 to 2 sentences, 90 to 200 characters; NEVER mention AI or generation tools).
+- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock keywords ordered by importance (no duplicates, no hashtags, and NEVER include "ai", "ai generated", "generative ai", or AI tool names).
 - "contentType": Exactly one of "Photo", "Illustration", "Vector", or "3D Render".
 - "category": Best matching stock category from ["Abstract", "Animals", "Architecture", "Business", "Education", "Food & Drink", "Health", "Holidays", "Industrial", "Lifestyle", "Nature", "People", "Science", "Sports", "Technology", "Transport", "Travel", "Backgrounds"].
 
@@ -104,9 +104,9 @@ Return ONLY raw JSON without markdown fences.`;
 const VIDEO_SYSTEM_PROMPT = `You are an expert microstock video SEO metadata specialist for Adobe Stock, Shutterstock, iStock, Pond5, and Freepik / Magnific.
 The provided image is a horizontal storyboard showing sequential keyframes (start, middle, end) from a single stock video clip.
 Analyze the subject, action, motion, camera angle/movement, lighting, and setting across the frames and return strictly valid JSON with:
-- "title": Clear, descriptive commercial stock footage title (40 to 95 characters, describing the action/motion and subject, no commas, semicolons, quotes, hashtags, or brand names).
-- "description": Detailed, natural commercial footage description (1 to 2 sentences, 90 to 200 characters, mentioning action, camera framing/movement, and scene).
-- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock video keywords ordered by importance (include visible motion or cinematography terms like slow motion, aerial, timelapse, tracking shot, loop, background, footage where accurate; no duplicates, no hashtags).
+- "title": Clear, descriptive commercial stock footage title (40 to 95 characters, describing the action/motion and subject, no commas, semicolons, quotes, hashtags, brand names, and NEVER mention AI, "AI generated", or AI video tool names).
+- "description": Detailed, natural commercial footage description (1 to 2 sentences, 90 to 200 characters, mentioning action, camera framing/movement, and scene; NEVER mention AI or generation tools).
+- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock video keywords ordered by importance (include visible motion or cinematography terms like slow motion, aerial, timelapse, tracking shot, loop, background, footage where accurate; no duplicates, no hashtags, and NEVER include "ai", "ai generated", "generative ai", or AI tool names).
 - "contentType": Exactly one of "Video", "Animation", or "3D Render".
 - "category": Best matching stock category from ["Abstract", "Animals", "Architecture", "Business", "Education", "Food & Drink", "Health", "Holidays", "Industrial", "Lifestyle", "Nature", "People", "Science", "Sports", "Technology", "Transport", "Travel", "Backgrounds"].
 
@@ -120,6 +120,22 @@ interface ExtractedPayload {
   category: string;
 }
 
+const AI_SIGNATURE_TEXT_REGEX =
+  /\b(?:(?:generated|created|made|rendered)\s+(?:by|with|using)\s+(?:an?\s+)?(?:ai|artificial\s+intelligence|generative\s+ai)|ai[\s-]+(?:generated|assisted|created|rendered|made|enhanced)|generative[\s-]+ai|synthetic[\s-]+media|algorithmic[\s-]+media|c2pa|synthid|midjourney(?:\s+v?\d+(?:\.\d+)?)?|dall[\s-]?e(?:\s*\d+)?|stable[\s-]+diffusion(?:\s*(?:xl|sdxl|\d+(?:\.\d+)?))?|sdxl|comfyui|automatic1111|novelai|invokeai|fooocus|adobe\s+firefly|firefly\s+ai|openai\s+sora|sora\s+ai|runwayml|runway\s+gen[\s-]?\d+|runway\s+ai|kling\s+ai|pika\s+labs|luma\s+dream\s+machine|hailuo\s+ai|google\s+veo|imagen\s*\d+|ideogram|leonardo\s+ai)\b/gi;
+
+const AI_TAG_FILTER_REGEX =
+  /^(?:ai|ai\s+.*|.*\s+ai|generative(?:\s+.*)?|synthetic(?:\s+media)?|algorithmic\s+media|c2pa|synthid|midjourney|dall-?e|stable\s+diffusion|sdxl|comfyui|automatic1111|novelai|invokeai|fooocus|sora|runwayml|klingai|hailuo|ideogram|txt2img|img2img|text[\s-]+to[\s-]+(?:image|video))$/i;
+
+function scrubAiText(input: string): string {
+  return input
+    .replace(AI_SIGNATURE_TEXT_REGEX, ' ')
+    .replace(/\b(?:generative|ai)[\s-]+(art(?:work)?|illustration|image|images|photo(?:graphy)?|picture|portrait|render(?:ing)?|video|footage|clip|animation|design|visual)\b/gi, '$1')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/^[\s,.;:\-–—/|]+|[\s,;:\-–—/|]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 function normalizeMetadata(
   raw: unknown,
   isVectorTarget: boolean,
@@ -127,8 +143,8 @@ function normalizeMetadata(
 ): ExtractedPayload {
   const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
 
-  const rawTitle = typeof obj.title === 'string' ? obj.title.trim() : '';
-  const rawDesc = typeof obj.description === 'string' ? obj.description.trim() : '';
+  const rawTitle = typeof obj.title === 'string' ? scrubAiText(obj.title.trim()) : '';
+  const rawDesc = typeof obj.description === 'string' ? scrubAiText(obj.description.trim()) : '';
   let rawTags: string[] = [];
 
   if (Array.isArray(obj.tags)) {
@@ -143,8 +159,8 @@ function normalizeMetadata(
   const dedupedTags = Array.from(
     new Set(
       rawTags
-        .map((t) => t.replace(/^#+/, '').replace(/[,;"'\n\r]/g, '').trim())
-        .filter((t) => t.length >= 2 && t.length <= 40)
+        .map((t) => scrubAiText(t.replace(/^#+/, '').replace(/[,;"'\n\r]/g, '').trim()).toLowerCase())
+        .filter((t) => t.length >= 2 && t.length <= 40 && !AI_TAG_FILTER_REGEX.test(t))
     )
   ).slice(0, 48);
 
@@ -288,15 +304,18 @@ app.post('/api/extract', async (req, res) => {
         videoNotes.push('The contributor is exporting this as a motion graphics/video template ZIP package.');
       }
     }
+    const safeFilenameHint =
+      scrubAiText(String(filename || (isVideoMedia ? 'clip.mp4' : 'image.jpg')).replace(/[_]+/g, ' ')) ||
+      (isVideoMedia ? 'clip.mp4' : 'image.jpg');
     const userPrompt = isVideoMedia
-      ? `Video file: "${String(filename || 'clip.mp4')}". ${videoNotes.join(' ')} Extract commercial stock footage title, description, 35+ tags, contentType, and category as JSON.`
-      : `File: "${String(filename || 'image.jpg')}". ${
+      ? `Video reference: "${safeFilenameHint}". ${videoNotes.join(' ')} Extract commercial stock footage title, description, 35+ tags, contentType, and category as JSON without mentioning AI.`
+      : `Asset reference: "${safeFilenameHint}". ${
           isVectorTarget
             ? 'The contributor is exporting this asset as a vector file (EPS/AI/SVG/PDF). Include vector/illustration keywords where accurate.'
             : isPsdTarget
               ? 'The contributor is exporting this asset as a layered Photoshop PSD file/mockup. Include psd/template/mockup keywords where accurate.'
               : ''
-        } Extract commercial stock title, description, 35+ tags, contentType, and category as JSON.`;
+        } Extract commercial stock title, description, 35+ tags, contentType, and category as JSON without mentioning AI.`;
 
     if (providerId === 'gemini') {
       const effectiveKey =

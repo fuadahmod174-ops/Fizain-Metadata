@@ -3,6 +3,7 @@ import type { TargetFormat } from '../lib/firebase';
 import type { ExtractedMetadataItem } from './csvExporter';
 import { compressImageForAI } from './imageProcessor';
 import { extractVideoStoryboardForAI } from './videoProcessor';
+import { makeMediaStorageId, saveMediaFileToStorage } from './mediaStorage';
 
 export interface LogEntry {
   id: string;
@@ -264,6 +265,10 @@ export async function runHighSpeedBatch(params: {
 
   const processSingleFile = async (file: File, fileIdx: number): Promise<void> => {
     ensurePrefetched(fileIdx + prefetchAhead);
+    const mediaStorageId = makeMediaStorageId(mediaType, fileIdx, file.name);
+    const storageWritePromise = saveMediaFileToStorage(mediaStorageId, mediaType, file).catch(
+      () => undefined
+    );
     let compressed: PreparedVisualPayload | null = null;
     try {
       const pendingCompression = compressedCache.get(fileIdx) ?? prepareMediaPayload(file);
@@ -528,10 +533,12 @@ export async function runHighSpeedBatch(params: {
             });
           }
 
+          await storageWritePromise;
           const totalTries = errorAttempts + rateLimitWaits + slowSwitches + 1;
           const item: ExtractedMetadataItem = {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             originalFilename: file.name,
+            mediaStorageId,
             title: payload.metadata.title,
             description: payload.metadata.description,
             tags: payload.metadata.tags,
