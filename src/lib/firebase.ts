@@ -3,6 +3,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithCredential,
   signOut,
   onAuthStateChanged,
   type User,
@@ -100,6 +101,31 @@ testConnection();
 
 export async function signInWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
+  await syncUserProfile(result.user);
+  return result.user;
+}
+
+export async function signInWithGoogleForDesktop(): Promise<{
+  user: User;
+  idToken: string;
+  accessToken: string;
+}> {
+  const result = await signInWithPopup(auth, googleProvider);
+  await syncUserProfile(result.user);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  return {
+    user: result.user,
+    idToken: credential?.idToken ?? '',
+    accessToken: credential?.accessToken ?? '',
+  };
+}
+
+export async function signInWithGoogleCredentialTokens(
+  idToken?: string | null,
+  accessToken?: string | null
+): Promise<User> {
+  const cred = GoogleAuthProvider.credential(idToken || null, accessToken || null);
+  const result = await signInWithCredential(auth, cred);
   await syncUserProfile(result.user);
   return result.user;
 }

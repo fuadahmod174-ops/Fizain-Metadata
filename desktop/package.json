@@ -1,0 +1,44 @@
+{
+  "name": "fizain-metadata-desktop",
+  "version": "1.0.0",
+  "description": "Fizain Metadata Desktop App for Windows",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "build-win": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "dev.pages.fizainmetadata.app",
+    "productName": "Fizain Metadata",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "offline.html",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Fizain Metadata"
+    }
+  }
+}

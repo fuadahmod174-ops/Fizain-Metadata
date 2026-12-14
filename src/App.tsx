@@ -1,9 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Layers, LogIn, LogOut, CheckCircle2, Images, Film } from 'lucide-react';
+import {
+  Layers,
+  LogIn,
+  LogOut,
+  CheckCircle2,
+  Images,
+  Film,
+  WifiOff,
+  RefreshCw,
+} from 'lucide-react';
 import {
   auth,
   onAuthStateChanged,
   signInWithGoogle,
+  signInWithGoogleForDesktop,
+  signInWithGoogleCredentialTokens,
   signOutUser,
   syncUserProfile,
   recordExportBatch,
@@ -65,10 +76,89 @@ const ALL_PLATFORMS: StockPlatformId[] = [
   'others',
 ];
 
+declare global {
+  interface Window {
+    fizainDesktop?: {
+      isDesktop: boolean;
+      startGoogleLogin: () => Promise<{ ok?: boolean; error?: string }>;
+      retryConnection?: () => Promise<void>;
+    };
+    __fizainReceiveDesktopGoogleAuth?: (payload: {
+      idToken?: string;
+      accessToken?: string;
+    }) => Promise<boolean>;
+  }
+}
+
+function getValidatedDesktopAuthPort(): number | null {
+  try {
+    const raw = new URLSearchParams(window.location.search).get('desktop_auth_port') || '';
+    if (!/^\d{4,5}$/.test(raw)) return null;
+    const port = Number(raw);
+    return port >= 1024 && port <= 65535 ? port : null;
+  } catch {
+    return null;
+  }
+}
+
+function DesktopAuthHandoffScreen({ port }: { port: number }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleContinue = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const { idToken, accessToken } = await signInWithGoogleForDesktop();
+      const target = `http://127.0.0.1:${port}/auth-callback?idToken=${encodeURIComponent(
+        idToken
+      )}&accessToken=${encodeURIComponent(accessToken)}`;
+      window.location.assign(target);
+    } catch (err: unknown) {
+      setBusy(false);
+      setError(err instanceof Error ? err.message : 'Google Sign-In cancelled or failed.');
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-obsidian-grid flex items-center justify-center p-4">
+      <div className="surface-3d rounded-2xl max-w-md w-full p-6 text-center space-y-4">
+        <div className="cube-badge-3d w-12 h-12 rounded-xl flex items-center justify-center mx-auto">
+          <Layers className="w-6 h-6 text-white" />
+        </div>
+        <div className="space-y-1.5">
+          <h1 className="text-lg font-bold text-white">Sign in to Fizain Metadata Desktop</h1>
+          <p className="text-xs text-zinc-400">
+            Choose the Google account signed into your browser to log into the desktop app.
+          </p>
+        </div>
+        {error && (
+          <div className="rounded-lg bg-red-950/50 border border-red-700/50 px-3 py-2 text-xs text-red-200">
+            {error}
+          </div>
+        )}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleContinue()}
+          className="btn-3d-red w-full py-2.5 px-4 rounded-xl text-sm font-bold text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+        >
+          <LogIn className="w-4 h-4" />
+          <span>{busy ? 'Opening Google Sign-In...' : 'Continue with Google'}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function WorkspaceApp() {
   const [user, setUser] = useState<User | null>(null);
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('image');
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [offlineDismissed, setOfflineDismissed] = useState(false);
 
   const [hasServerGeminiKey, setHasServerGeminiKey] = useState(false);
   const [useServerFallback, setUseServerFallback] = useState(true);
@@ -124,12 +214,47 @@ function WorkspaceApp() {
   });
 
   useEffect(() => {
-    fetch('/api/server-capabilities')
-      .then((r) => r.json())
-      .then((data: { hasServerGeminiKey?: boolean }) => {
-        setHasServerGeminiKey(Boolean(data.hasServerGeminiKey));
-      })
-      .catch(() => setHasServerGeminiKey(false));
+    const onOnline = () => {
+      setIsOnline(true);
+      setOfflineDismissed(false);
+      fetch('/api/server-capabilities')
+        .then((r) => r.json())
+        .then((data: { hasServerGeminiKey?: boolean }) => {
+          setHasServerGeminiKey(Boolean(data.hasServerGeminiKey));
+        })
+        .catch(() => {});
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+      setOfflineDismissed(false);
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
+    window.__fizainReceiveDesktopGoogleAuth = async ({ idToken, accessToken }) => {
+      try {
+        await signInWithGoogleCredentialTokens(idToken, accessToken);
+        return true;
+      } catch (err) {
+        console.error('Desktop credential sign-in failed:', err);
+        return false;
+      }
+    };
+
+    if (navigator.onLine) {
+      fetch('/api/server-capabilities')
+        .then((r) => r.json())
+        .then((data: { hasServerGeminiKey?: boolean }) => {
+          setHasServerGeminiKey(Boolean(data.hasServerGeminiKey));
+        })
+        .catch(() => setHasServerGeminiKey(false));
+    }
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      delete window.__fizainReceiveDesktopGoogleAuth;
+    };
   }, []);
 
   const persistLocalKeys = useCallback(
@@ -258,9 +383,20 @@ function WorkspaceApp() {
 
   const isAuthOpeningRef = useRef(false);
   const handleDirectGoogleLogin = useCallback(async () => {
+    if (!isOnline) {
+      setOfflineDismissed(false);
+      return;
+    }
     if (user || isAuthOpeningRef.current) return;
     isAuthOpeningRef.current = true;
     try {
+      if (window.fizainDesktop?.startGoogleLogin) {
+        const res = await window.fizainDesktop.startGoogleLogin();
+        if (res && !res.ok && res.error) {
+          showToast(res.error);
+        }
+        return;
+      }
       await signInWithGoogle();
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
@@ -276,7 +412,7 @@ function WorkspaceApp() {
     } finally {
       isAuthOpeningRef.current = false;
     }
-  }, [user, showToast]);
+  }, [isOnline, user, showToast]);
 
   const cancelAutoClean = useCallback((mode: WorkspaceMode) => {
     const existing = autoCleanTimersRef.current[mode];
@@ -746,8 +882,57 @@ function WorkspaceApp() {
   const activeFilesCount = isVideoView ? videoFiles.length : files.length;
   const activeBatchTotal = isVideoView ? videoBatchTotalFiles : batchTotalFiles;
 
+  const hasAnySavedResults = results.length > 0 || videoResults.length > 0;
+
   return (
     <div className="min-h-screen bg-obsidian-grid flex flex-col">
+      {!isOnline && !offlineDismissed && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="No Internet Connection"
+          className="fixed inset-0 z-50 bg-[#08080a]/95 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <div className="surface-3d rounded-2xl max-w-md w-full p-6 text-center space-y-4 border border-red-500/35">
+            <div className="w-16 h-16 rounded-2xl bg-red-950/60 border border-red-500/40 flex items-center justify-center mx-auto">
+              <WifiOff className="w-8 h-8 text-red-400" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-lg font-bold text-white">No Internet Connection</h2>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Wi-Fi or network is disconnected. Connect back to the internet to extract AI
+                metadata and sync your account.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (navigator.onLine) {
+                    setIsOnline(true);
+                  } else if (window.fizainDesktop?.retryConnection) {
+                    void window.fizainDesktop.retryConnection();
+                  }
+                }}
+                className="btn-3d-red w-full sm:w-auto px-5 py-2 rounded-xl text-xs font-bold text-white inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry Connection</span>
+              </button>
+              {hasAnySavedResults && (
+                <button
+                  type="button"
+                  onClick={() => setOfflineDismissed(true)}
+                  className="btn-3d-dark w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-medium text-zinc-200 cursor-pointer"
+                >
+                  Export Ready CSVs
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {showLoginModal && !user && (
         <LoginGate onClose={() => setShowLoginModal(false)} />
       )}
@@ -816,6 +1001,21 @@ function WorkspaceApp() {
         <h1 className="sr-only">
           Fizain Metadata — Free AI Image and Video Metadata Extractor and Stock CSV Generator
         </h1>
+        {!isOnline && offlineDismissed && (
+          <div className="surface-3d rounded-xl px-3.5 py-2 border-red-500/40 flex items-center justify-between gap-2 text-xs text-red-200">
+            <div className="flex items-center gap-2">
+              <WifiOff className="w-4 h-4 text-red-400 shrink-0" />
+              <span>Wi-Fi disconnected — reconnect to resume AI extraction.</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOfflineDismissed(false)}
+              className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-white cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
         {toastMsg && (
           <div className="surface-3d rounded-xl px-3.5 py-2 border-red-500/40 flex items-center gap-2 text-xs text-zinc-100">
             <CheckCircle2 className="w-3.5 h-3.5 text-red-400 shrink-0" />
@@ -999,9 +1199,14 @@ function WorkspaceApp() {
 }
 
 export default function App() {
+  const desktopAuthPort = getValidatedDesktopAuthPort();
   return (
     <ErrorBoundary>
-      <WorkspaceApp />
+      {desktopAuthPort ? (
+        <DesktopAuthHandoffScreen port={desktopAuthPort} />
+      ) : (
+        <WorkspaceApp />
+      )}
     </ErrorBoundary>
   );
 }
