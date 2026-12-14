@@ -21,6 +21,21 @@
     <meta name="theme-color" content="#dc2626" />
     <link rel="canonical" href="https://fizainmetadata.pages.dev/" />
 
+    <!-- Favicon & App Icons -->
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg"
+    />
+    <link
+      rel="shortcut icon"
+      href="https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg"
+    />
+    <link
+      rel="apple-touch-icon"
+      href="https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg"
+    />
+
     <!-- OpenGraph -->
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://fizainmetadata.pages.dev/" />
@@ -31,6 +46,11 @@
       property="og:description"
       content="Free AI metadata extractor for Adobe Stock, Shutterstock, iStock &amp; Freepik / Magnific. Generate titles, tags, descriptions &amp; vector CSVs fast with Fizain Metadata."
     />
+    <meta
+      property="og:image"
+      content="https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg"
+    />
+    <meta property="og:image:alt" content="Fizain Metadata Logo" />
 
     <!-- Twitter / X -->
     <meta name="twitter:card" content="summary_large_image" />
@@ -40,6 +60,11 @@
       name="twitter:description"
       content="Free AI metadata extractor for Adobe Stock, Shutterstock, iStock &amp; Freepik / Magnific. Generate titles, tags, descriptions &amp; vector CSVs fast with Fizain Metadata."
     />
+    <meta
+      name="twitter:image"
+      content="https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg"
+    />
+    <meta name="twitter:image:alt" content="Fizain Metadata Logo" />
 
     <!-- Structured Data (JSON-LD) -->
     <script type="application/ld+json">
@@ -47,10 +72,36 @@
         "@context": "https://schema.org",
         "@graph": [
           {
+            "@type": "Organization",
+            "@id": "https://fizainmetadata.pages.dev/#organization",
+            "name": "Fizain Metadata",
+            "alternateName": ["Fizain Metada", "Fizain Metadata Extractor"],
+            "url": "https://fizainmetadata.pages.dev/",
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg"
+            },
+            "image": "https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://fizainmetadata.pages.dev/#website",
+            "name": "Fizain Metadata",
+            "alternateName": ["Fizain Metada", "Free Metadata Extractor"],
+            "url": "https://fizainmetadata.pages.dev/",
+            "publisher": {
+              "@id": "https://fizainmetadata.pages.dev/#organization"
+            }
+          },
+          {
             "@type": "WebApplication",
             "name": "Fizain Metadata",
-            "alternateName": ["Free Metadata Extractor", "Fizain Metadata Extractor"],
+            "alternateName": ["Free Metadata Extractor", "Fizain Metadata Extractor", "Fizain Metada"],
             "url": "https://fizainmetadata.pages.dev/",
+            "image": "https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg",
+            "publisher": {
+              "@id": "https://fizainmetadata.pages.dev/#organization"
+            },
             "applicationCategory": "UtilitiesApplication",
             "operatingSystem": "All",
             "browserRequirements": "Requires JavaScript",

@@ -168,10 +168,10 @@ export async function runHighSpeedBatch(params: {
       const stem = dotIdx > 0 ? baseCandidate.slice(0, dotIdx) : baseCandidate;
       const ext = dotIdx > 0 ? baseCandidate.slice(dotIdx) : '';
       let counter = 2;
-      while (usedGeneratedFilenames.has(`${stem}_${counter}${ext}`.toLowerCase())) {
+      while (usedGeneratedFilenames.has(`${stem} ${counter}${ext}`.toLowerCase())) {
         counter++;
       }
-      candidate = `${stem}_${counter}${ext}`;
+      candidate = `${stem} ${counter}${ext}`;
     }
     usedGeneratedFilenames.add(candidate.toLowerCase());
     return candidate;

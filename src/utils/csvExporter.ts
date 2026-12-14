@@ -511,16 +511,17 @@ function sanitizeFilenameSegment(raw: string): string {
 export function makeSeoFilenameFromTitle(title: string, originalFilename: string): string {
   const dotIdx = originalFilename.lastIndexOf('.');
   const ext = dotIdx > 0 ? originalFilename.slice(dotIdx).toLowerCase() : '';
-  const slug = cleanSingleLine(title)
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]+/g, ' ')
-    .trim()
-    .replace(/\s+/g, '_')
-    .replace(/_+/g, '_')
-    .slice(0, 72)
-    .replace(/^_+|_+$/g, '');
+  const cleanedTitle = cleanSingleLine(title)
+    .replace(/[^a-zA-Z0-9\s-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const wordsSlug = truncateWordSafe(cleanedTitle, 72);
 
-  const base = slug || (dotIdx > 0 ? originalFilename.slice(0, dotIdx) : originalFilename);
+  const origStem = (dotIdx > 0 ? originalFilename.slice(0, dotIdx) : originalFilename)
+    .replace(/[_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const base = wordsSlug || origStem || 'Commercial stock asset';
   return `${base}${ext}`;
 }
 
@@ -551,10 +552,10 @@ function makeUniqueFilename(candidate: string, seen: Set<string>): string {
   const stem = dotIdx > 0 ? candidate.slice(0, dotIdx) : candidate;
   const ext = dotIdx > 0 ? candidate.slice(dotIdx) : '';
   let counter = 2;
-  while (seen.has(`${stem}_${counter}${ext}`.toLowerCase())) {
+  while (seen.has(`${stem} ${counter}${ext}`.toLowerCase())) {
     counter++;
   }
-  const unique = `${stem}_${counter}${ext}`;
+  const unique = `${stem} ${counter}${ext}`;
   seen.add(unique.toLowerCase());
   return unique;
 }

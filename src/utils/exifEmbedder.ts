@@ -1262,7 +1262,14 @@ async function transcodeRasterImageIfNeeded(
 
   let bitmap: ImageBitmap | null = null;
   try {
-    bitmap = await createImageBitmap(file);
+    try {
+      bitmap = await createImageBitmap(file, {
+        colorSpaceConversion: 'none',
+        resizeQuality: 'high',
+      });
+    } catch {
+      bitmap = await createImageBitmap(file);
+    }
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, bitmap.width);
     canvas.height = Math.max(1, bitmap.height);
@@ -1276,7 +1283,7 @@ async function transcodeRasterImageIfNeeded(
     ctx.drawImage(bitmap, 0, 0);
 
     const convertedBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, targetMime, 0.95)
+      canvas.toBlob(resolve, targetMime, 0.98)
     );
     canvas.width = 0;
     canvas.height = 0;

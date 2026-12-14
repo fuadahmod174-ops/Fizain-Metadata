@@ -174,22 +174,19 @@ export function sanitizeFilenameAgainstAiSignatures(filename: string, fallbackSl
   const stem = dotIdx > 0 ? filename.slice(0, dotIdx) : filename;
   const ext = dotIdx > 0 ? filename.slice(dotIdx) : '';
 
-  const hadUnderscore = stem.includes('_');
-  const spacedStem = stem.replace(/[_]+/g, ' ');
+  const spacedStem = stem.replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
   let cleanedStem = stripAiSignaturesFromText(spacedStem)
-    .replace(/\s+/g, hadUnderscore ? '_' : ' ')
-    .replace(/^[\s_-]+|[\s_-]+$/g, '')
-    .replace(/_{2,}/g, '_');
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s_-]+|[\s_-]+$/g, '');
 
-  if (!cleanedStem || /^[0-9_-]+$/.test(cleanedStem)) {
+  if (!cleanedStem || /^[0-9\s_-]+$/.test(cleanedStem)) {
     const cleanFallback = stripAiSignaturesFromText(fallbackSlugBase)
-      .toLowerCase()
-      .replace(/[^a-z0-9\s-]+/g, ' ')
+      .replace(/[^a-zA-Z0-9\s-]+/g, ' ')
+      .replace(/\s+/g, ' ')
       .trim()
-      .replace(/\s+/g, '_')
-      .slice(0, 64)
-      .replace(/^_+|_+$/g, '');
-    cleanedStem = cleanFallback || 'commercial_stock_asset';
+      .slice(0, 72)
+      .trim();
+    cleanedStem = cleanFallback || 'Commercial stock asset';
   }
 
   return `${cleanedStem}${ext}`;

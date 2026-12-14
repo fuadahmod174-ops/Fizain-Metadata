@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Layers,
   LogIn,
   LogOut,
   CheckCircle2,
@@ -128,9 +127,11 @@ function DesktopAuthHandoffScreen({ port }: { port: number }) {
   return (
     <div className="min-h-screen bg-obsidian-grid flex items-center justify-center p-4">
       <div className="surface-3d rounded-2xl max-w-md w-full p-6 text-center space-y-4">
-        <div className="cube-badge-3d w-12 h-12 rounded-xl flex items-center justify-center mx-auto">
-          <Layers className="w-6 h-6 text-white" />
-        </div>
+        <img
+          src="https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg"
+          alt="Fizain Metadata"
+          className="w-12 h-12 rounded-xl object-contain mx-auto"
+        />
         <div className="space-y-1.5">
           <h1 className="text-lg font-bold text-white">Sign in to Fizain Metadata Desktop</h1>
           <p className="text-xs text-zinc-400">
@@ -758,8 +759,8 @@ function WorkspaceApp() {
           const stem = dotIdx > 0 ? candidate.slice(0, dotIdx) : candidate;
           const ext = dotIdx > 0 ? candidate.slice(dotIdx) : '';
           let n = 2;
-          while (seen.has(`${stem}_${n}${ext}`.toLowerCase())) n++;
-          candidate = `${stem}_${n}${ext}`;
+          while (seen.has(`${stem} ${n}${ext}`.toLowerCase())) n++;
+          candidate = `${stem} ${n}${ext}`;
         }
         seen.add(candidate.toLowerCase());
         return { ...item, customFilename: candidate };
@@ -1019,11 +1020,13 @@ function WorkspaceApp() {
         <div className="max-w-5xl mx-auto px-4 py-2.5 flex items-center justify-between gap-6">
           <a
             href="#models"
-            className="flex items-center gap-2 text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+            className="flex items-center gap-2.5 text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0"
           >
-            <span className="cube-badge-3d w-7 h-7 rounded-lg flex items-center justify-center">
-              <Layers className="w-3.5 h-3.5 text-white" />
-            </span>
+            <img
+              src="https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg"
+              alt="Fizain Metadata"
+              className="w-8 h-8 rounded-lg object-contain shrink-0"
+            />
             <span>Fizain Metadata</span>
           </a>
 
