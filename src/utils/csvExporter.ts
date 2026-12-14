@@ -122,97 +122,364 @@ export interface ExtractedMetadataItem {
 
 const ADOBE_CATEGORY_MAP: Record<string, number> = {
   animals: 1,
+  'animals/wildlife': 1,
+  wildlife: 1,
   architecture: 2,
-  backgrounds: 8,
+  buildings: 2,
+  'buildings/landmarks': 2,
+  landmarks: 2,
+  interiors: 2,
   business: 3,
-  education: 15,
+  'business/finance': 3,
+  finance: 3,
+  office: 3,
+  drinks: 4,
+  beverages: 4,
+  environment: 5,
+  'the environment': 5,
+  'states of mind': 6,
+  emotions: 6,
+  mood: 6,
+  food: 7,
   'food & drink': 7,
-  health: 12,
-  holidays: 15,
+  'food and drink': 7,
+  abstract: 8,
+  backgrounds: 8,
+  'backgrounds/textures': 8,
+  textures: 8,
+  'graphic resources': 8,
+  graphics: 8,
+  objects: 8,
+  'signs/symbols': 8,
+  hobbies: 9,
+  leisure: 9,
+  'hobbies and leisure': 9,
   industrial: 10,
-  lifestyle: 12,
+  industry: 10,
   nature: 11,
+  landscape: 11,
+  landscapes: 11,
+  'parks/outdoor': 11,
+  outdoors: 11,
+  health: 12,
+  healthcare: 12,
+  'healthcare/medical': 12,
+  'health care': 12,
+  medical: 12,
+  wellness: 12,
+  lifestyle: 12,
+  beauty: 12,
+  fashion: 12,
+  'beauty/fashion': 12,
   people: 13,
+  portraits: 13,
+  celebrities: 13,
+  plants: 14,
+  flowers: 14,
+  'plants and flowers': 14,
+  art: 15,
+  arts: 15,
+  culture: 15,
+  religion: 15,
+  education: 15,
+  holidays: 15,
+  vintage: 15,
   science: 16,
+  'social issues': 17,
   sports: 18,
+  'sports/recreation': 18,
+  recreation: 18,
+  fitness: 18,
   technology: 19,
   transport: 20,
+  transportation: 20,
   travel: 21,
-  abstract: 8,
+  tourism: 21,
 };
 
-const SHUTTERSTOCK_CATEGORY_MAP: Record<string, string> = {
+const SHUTTERSTOCK_IMAGE_CATEGORY_MAP: Record<string, string> = {
   abstract: 'Abstract',
   animals: 'Animals/Wildlife',
+  'animals/wildlife': 'Animals/Wildlife',
+  wildlife: 'Animals/Wildlife',
+  art: 'Arts',
+  arts: 'Arts',
+  culture: 'Arts',
   architecture: 'Buildings/Landmarks',
+  buildings: 'Buildings/Landmarks',
+  'buildings/landmarks': 'Buildings/Landmarks',
+  landmarks: 'Buildings/Landmarks',
   backgrounds: 'Backgrounds/Textures',
+  'backgrounds/textures': 'Backgrounds/Textures',
+  textures: 'Backgrounds/Textures',
+  'graphic resources': 'Backgrounds/Textures',
+  beauty: 'Beauty/Fashion',
+  fashion: 'Beauty/Fashion',
+  'beauty/fashion': 'Beauty/Fashion',
   business: 'Business/Finance',
+  'business/finance': 'Business/Finance',
+  finance: 'Business/Finance',
+  celebrities: 'Celebrities',
   education: 'Education',
+  food: 'Food and Drink',
+  drinks: 'Food and Drink',
+  beverages: 'Food and Drink',
   'food & drink': 'Food and Drink',
+  'food and drink': 'Food and Drink',
   health: 'Healthcare/Medical',
+  healthcare: 'Healthcare/Medical',
+  'healthcare/medical': 'Healthcare/Medical',
+  'health care': 'Healthcare/Medical',
+  medical: 'Healthcare/Medical',
+  wellness: 'Healthcare/Medical',
   holidays: 'Holidays',
   industrial: 'Industrial',
+  industry: 'Industrial',
+  interiors: 'Interiors',
   lifestyle: 'People',
   nature: 'Nature',
+  landscape: 'Nature',
+  landscapes: 'Nature',
+  environment: 'Nature',
+  plants: 'Nature',
+  flowers: 'Nature',
+  objects: 'Objects',
   people: 'People',
+  portraits: 'People',
+  religion: 'Religion',
   science: 'Science',
+  signs: 'Signs/Symbols',
+  symbols: 'Signs/Symbols',
+  'signs/symbols': 'Signs/Symbols',
   sports: 'Sports/Recreation',
+  'sports/recreation': 'Sports/Recreation',
+  recreation: 'Sports/Recreation',
+  fitness: 'Sports/Recreation',
+  hobbies: 'Sports/Recreation',
   technology: 'Technology',
   transport: 'Transportation',
+  transportation: 'Transportation',
   travel: 'Parks/Outdoor',
+  'parks/outdoor': 'Parks/Outdoor',
+  parks: 'Parks/Outdoor',
+  outdoors: 'Parks/Outdoor',
+  vintage: 'Vintage',
 };
 
-function cleanSingleLine(value: string | undefined, maxLen?: number): string {
-  const cleaned = String(value ?? '')
+// Shutterstock Video CSV uses its own stricter 19-category taxonomy (no Abstract, Parks/Outdoor, Miscellaneous, Interiors, Beauty/Fashion, Vintage, Celebrities)
+const SHUTTERSTOCK_VIDEO_CATEGORY_MAP: Record<string, string> = {
+  abstract: 'Backgrounds/Textures',
+  animals: 'Animals/Wildlife',
+  'animals/wildlife': 'Animals/Wildlife',
+  wildlife: 'Animals/Wildlife',
+  art: 'Art',
+  arts: 'Art',
+  culture: 'Art',
+  architecture: 'Buildings/Landmarks',
+  buildings: 'Buildings/Landmarks',
+  'buildings/landmarks': 'Buildings/Landmarks',
+  landmarks: 'Buildings/Landmarks',
+  interiors: 'Buildings/Landmarks',
+  backgrounds: 'Backgrounds/Textures',
+  'backgrounds/textures': 'Backgrounds/Textures',
+  textures: 'Backgrounds/Textures',
+  'graphic resources': 'Backgrounds/Textures',
+  business: 'Business/Finance',
+  'business/finance': 'Business/Finance',
+  finance: 'Business/Finance',
+  education: 'Education',
+  food: 'Food and drink',
+  drinks: 'Food and drink',
+  beverages: 'Food and drink',
+  'food & drink': 'Food and drink',
+  'food and drink': 'Food and drink',
+  health: 'Health care',
+  healthcare: 'Health care',
+  'healthcare/medical': 'Health care',
+  'health care': 'Health care',
+  medical: 'Health care',
+  wellness: 'Health care',
+  holidays: 'Holidays',
+  industrial: 'Industrial',
+  industry: 'Industrial',
+  lifestyle: 'People',
+  beauty: 'People',
+  fashion: 'People',
+  'beauty/fashion': 'People',
+  celebrities: 'People',
+  people: 'People',
+  portraits: 'People',
+  nature: 'Nature',
+  landscape: 'Nature',
+  landscapes: 'Nature',
+  environment: 'Nature',
+  plants: 'Nature',
+  flowers: 'Nature',
+  travel: 'Nature',
+  tourism: 'Nature',
+  'parks/outdoor': 'Nature',
+  parks: 'Nature',
+  outdoors: 'Nature',
+  objects: 'Objects',
+  vintage: 'Objects',
+  religion: 'Religion',
+  science: 'Science',
+  signs: 'Signs/Symbols',
+  symbols: 'Signs/Symbols',
+  'signs/symbols': 'Signs/Symbols',
+  sports: 'Sports/Recreation',
+  'sports/recreation': 'Sports/Recreation',
+  recreation: 'Sports/Recreation',
+  fitness: 'Sports/Recreation',
+  hobbies: 'Sports/Recreation',
+  technology: 'Technology',
+  transport: 'Transportation',
+  transportation: 'Transportation',
+};
+
+function normalizeCategoryKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\s*&\s*/g, ' & ')
+    .replace(/\s*\/\s*/g, '/')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function resolveAdobeCategoryId(rawCategory: string): number {
+  const key = normalizeCategoryKey(rawCategory);
+  if (key in ADOBE_CATEGORY_MAP) return ADOBE_CATEGORY_MAP[key];
+  for (const [candidate, id] of Object.entries(ADOBE_CATEGORY_MAP)) {
+    if (key.includes(candidate)) return id;
+  }
+  return 8;
+}
+
+function resolveShutterstockCategory(
+  rawCategory: string,
+  mediaMode: 'image' | 'video'
+): string {
+  const map = mediaMode === 'video' ? SHUTTERSTOCK_VIDEO_CATEGORY_MAP : SHUTTERSTOCK_IMAGE_CATEGORY_MAP;
+  const key = normalizeCategoryKey(rawCategory);
+  if (key in map) return map[key];
+  for (const [candidate, official] of Object.entries(map)) {
+    if (key.includes(candidate)) return official;
+  }
+  return 'Objects';
+}
+
+function stripUnsafeChars(value: string | undefined): string {
+  return String(value ?? '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ' ')
+    .replace(/[\u2600-\u27BF\uFE0F]/g, ' ')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
-  return typeof maxLen === 'number' ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+function truncateWordSafe(cleaned: string, maxLen: number): string {
+  if (cleaned.length <= maxLen) return cleaned;
+  const cut = cleaned.slice(0, maxLen);
+  const lastSpace = cut.lastIndexOf(' ');
+  const trimmed = (lastSpace >= Math.floor(maxLen * 0.6) ? cut.slice(0, lastSpace) : cut).trim();
+  return trimmed || cut.trim();
+}
+
+function cleanSingleLine(value: string | undefined, maxLen?: number): string {
+  const cleaned = stripUnsafeChars(value);
+  return typeof maxLen === 'number' ? truncateWordSafe(cleaned, maxLen) : cleaned;
 }
 
 function cleanKeywords(tags: string[], maxCount: number): string[] {
-  return Array.from(
-    new Set(
-      tags
-        .map((t) =>
-          cleanSingleLine(t)
-            .replace(/[,;"#<>|]+/g, '')
-            .trim()
-        )
-        .filter((t) => t.length >= 2 && t.length <= 40)
-    )
-  ).slice(0, maxCount);
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const rawTag of tags) {
+    const cleaned = stripUnsafeChars(rawTag)
+      .toLowerCase()
+      .replace(/^#+/, '')
+      .replace(/[,;"#<>|]+/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
+    if (cleaned.length < 2 || cleaned.length > 40) continue;
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    result.push(cleaned);
+    if (result.length >= maxCount) break;
+  }
+
+  return result;
 }
 
-function cleanFreepikTitle(value: string | undefined): string {
-  const cleaned = cleanSingleLine(value)
+function padKeywordsToMinimum(
+  baseKeywords: string[],
+  titleFallback: string,
+  categoryFallback: string,
+  mediaMode: 'image' | 'video',
+  minCount: number,
+  maxCount: number
+): string[] {
+  const result = baseKeywords.slice(0, maxCount);
+  if (result.length >= minCount) return result;
+
+  const seen = new Set(result.map((k) => k.toLowerCase()));
+  const fillerSource =
+    mediaMode === 'video'
+      ? `${titleFallback} ${categoryFallback} video footage clip motion background commercial digital creative visual scene`
+      : `${titleFallback} ${categoryFallback} stock commercial background design visual creative concept asset image`;
+
+  const candidates = fillerSource
+    .toLowerCase()
+    .split(/[\s/,&-]+/)
+    .map((w) => w.replace(/[^a-z0-9]/g, '').trim())
+    .filter((w) => w.length >= 3 && w.length <= 30);
+
+  for (const word of candidates) {
+    if (!seen.has(word)) {
+      seen.add(word);
+      result.push(word);
+      if (result.length >= minCount || result.length >= maxCount) break;
+    }
+  }
+
+  return result;
+}
+
+function ensureShutterstockDescription(
+  rawDesc: string,
+  titleFallback: string,
+  categoryFallback: string,
+  mediaMode: 'image' | 'video'
+): string {
+  const base = cleanSingleLine(rawDesc || titleFallback);
+  const words = base.split(/\s+/).filter(Boolean);
+  if (words.length >= 5) {
+    return truncateWordSafe(base, 200);
+  }
+
+  const expanded =
+    mediaMode === 'video'
+      ? `${base || titleFallback || 'Commercial footage'} stock video clip in ${categoryFallback || 'general'} category`
+      : `${base || titleFallback || 'Commercial visual'} stock image in ${categoryFallback || 'general'} category`;
+
+  return truncateWordSafe(cleanSingleLine(expanded), 200);
+}
+
+function cleanFreepikTitle(value: string | undefined, mediaMode: 'image' | 'video'): string {
+  const cleaned = stripUnsafeChars(value)
     .replace(/[,;"#<>|]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!cleaned) return 'Commercial stock visual';
+  if (!cleaned) return mediaMode === 'video' ? 'Commercial stock video footage' : 'Commercial stock visual';
   if (cleaned.length <= 100) return cleaned.length >= 5 ? cleaned : `${cleaned} asset`;
-  const cut = cleaned.slice(0, 100);
-  const lastSpace = cut.lastIndexOf(' ');
-  const trimmed = (lastSpace >= 50 ? cut.slice(0, lastSpace) : cut).trim();
-  return trimmed.length >= 5 ? trimmed : cut.trim();
-}
-
-function buildFreepikKeywords(tags: string[], titleFallback: string, categoryFallback: string): string {
-  const base = cleanKeywords(tags, 50);
-  if (base.length < 5) {
-    const extras = `${titleFallback} ${categoryFallback} design commercial stock`
-      .toLowerCase()
-      .split(/\s+/)
-      .map((w) => w.replace(/[^a-z0-9-]/g, '').trim())
-      .filter((w) => w.length >= 3 && w.length <= 30);
-    for (const w of extras) {
-      if (!base.includes(w)) {
-        base.push(w);
-        if (base.length >= 5) break;
-      }
-    }
-  }
-  return base.slice(0, 50).join(', ');
+  const trimmed = truncateWordSafe(cleaned, 100);
+  return trimmed.length >= 5 ? trimmed : cleaned.slice(0, 100).trim();
 }
 
 export function convertFilenameExtension(filename: string, targetFormat: TargetFormat): string {
@@ -253,10 +520,11 @@ interface PrecomputedCsvRow {
   titleFull: string;
   freepikTitle100: string;
   desc300: string;
-  desc200: string;
+  shutterstockDesc200: string;
   descFull: string;
   tags49: string;
   tags50: string;
+  tags50Min7: string;
   freepikTags: string;
   adobeCatId: number;
   shutterstockCat: string;
@@ -279,28 +547,32 @@ function precomputeCsvRows(
     if (!fname || seenFilenames.has(fname)) continue;
     seenFilenames.add(fname);
 
-    const titleFull = cleanSingleLine(item.title);
-    const descFull = cleanSingleLine(item.description || item.title);
-    const rawCategory = cleanSingleLine(item.category);
-    const catKey = rawCategory.toLowerCase();
+    const titleFull =
+      cleanSingleLine(item.title) ||
+      (mediaMode === 'video' ? 'Commercial stock video footage' : 'Commercial stock visual');
+    const descFull = cleanSingleLine(item.description || titleFull) || titleFull;
+    const rawCategory = cleanSingleLine(item.category) || 'Backgrounds';
     const cleaned50 = cleanKeywords(item.tags, 50);
-    const freepikTitle100 = cleanFreepikTitle(titleFull);
+    const paddedMin5 = padKeywordsToMinimum(cleaned50, titleFull, rawCategory, mediaMode, 5, 50);
+    const paddedMin7 = padKeywordsToMinimum(cleaned50, titleFull, rawCategory, mediaMode, 7, 50);
+    const freepikTitle100 = cleanFreepikTitle(titleFull, mediaMode);
 
     rows.push({
       fname,
-      title200: titleFull.slice(0, 200),
-      title180: titleFull.slice(0, 180),
-      title80: titleFull.slice(0, 80),
+      title200: truncateWordSafe(titleFull, 200),
+      title180: truncateWordSafe(titleFull, 180),
+      title80: truncateWordSafe(titleFull, 80),
       titleFull,
       freepikTitle100,
-      desc300: descFull.slice(0, 300),
-      desc200: descFull.slice(0, 200),
+      desc300: truncateWordSafe(descFull, 300),
+      shutterstockDesc200: ensureShutterstockDescription(descFull, titleFull, rawCategory, mediaMode),
       descFull,
-      tags49: cleaned50.slice(0, 49).join(', '),
-      tags50: cleaned50.join(', '),
-      freepikTags: buildFreepikKeywords(item.tags, freepikTitle100, rawCategory),
-      adobeCatId: ADOBE_CATEGORY_MAP[catKey] ?? 8,
-      shutterstockCat: SHUTTERSTOCK_CATEGORY_MAP[catKey] ?? 'Miscellaneous',
+      tags49: paddedMin5.slice(0, 49).join(', '),
+      tags50: paddedMin5.join(', '),
+      tags50Min7: paddedMin7.join(', '),
+      freepikTags: paddedMin5.join(', '),
+      adobeCatId: resolveAdobeCategoryId(rawCategory),
+      shutterstockCat: resolveShutterstockCategory(rawCategory, mediaMode),
       rawCategory,
       isIllustration:
         isVectorFormat || item.contentType === 'Vector' || item.contentType === 'Illustration'
@@ -335,7 +607,9 @@ function buildPlatformCsvFromPrecomputed(
           toCsvRow(['Filename', 'Description', 'Keywords', 'Categories', 'Editorial', 'Mature Content'])
         );
         for (const r of precomputed) {
-          rows.push(toCsvRow([r.fname, r.desc200, r.tags50, r.shutterstockCat, 'no', 'no']));
+          rows.push(
+            toCsvRow([r.fname, r.shutterstockDesc200, r.tags50Min7, r.shutterstockCat, 'no', 'no'])
+          );
         }
       } else {
         rows.push(
@@ -351,7 +625,15 @@ function buildPlatformCsvFromPrecomputed(
         );
         for (const r of precomputed) {
           rows.push(
-            toCsvRow([r.fname, r.desc200, r.tags50, r.shutterstockCat, 'no', 'no', r.isIllustration])
+            toCsvRow([
+              r.fname,
+              r.shutterstockDesc200,
+              r.tags50Min7,
+              r.shutterstockCat,
+              'no',
+              'no',
+              r.isIllustration,
+            ])
           );
         }
       }
@@ -387,9 +669,10 @@ function buildPlatformCsvFromPrecomputed(
     }
 
     case 'vecteezy': {
+      // Vecteezy requires lowercase license value: 'free', 'pro', or 'editorial'
       rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'License']));
       for (const r of precomputed) {
-        rows.push(toCsvRow([r.fname, r.title200, r.desc300, r.tags50, 'Free']));
+        rows.push(toCsvRow([r.fname, r.title200, r.desc300, r.tags50, 'free']));
       }
       break;
     }
@@ -420,10 +703,10 @@ function buildPlatformCsvFromPrecomputed(
             r.fname,
             r.title180,
             r.desc300,
-            '',
             '0',
             '0',
-            r.tags50,
+            '0',
+            r.tags50Min7,
             '0',
             '1',
             '1',
