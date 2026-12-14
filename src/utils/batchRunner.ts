@@ -143,19 +143,26 @@ export async function runHighSpeedBatch(params: {
   );
   let lastExhaustedReason = '';
   let lastCooldownLogAt = 0;
+  let lastOfflineLogAt = 0;
   callbacks.onLog(
     makeLog(
       'info',
-      `Batch started: ${files.length} ${itemNoun} · ${pool.length} active route(s) · ${concurrency} worker${concurrency > 1 ? 's' : ''} (fastest-route priority)`
+      `Batch started: ${files.length} ${itemNoun} · ${pool.length} active route(s) · ${concurrency} worker${concurrency > 1 ? 's' : ''} (auto-retry enabled until all files finish)`
     )
   );
 
-  let nextFileIdx = 0;
   let completed = 0;
   let totalRetries = 0;
   let fatalAuthStop = false;
   const indexedResults: Array<{ idx: number; item: ExtractedMetadataItem }> = [];
   const failedFiles: FailedBatchFile[] = [];
+  const completedFileIndices = new Set<number>();
+  const permanentDecodeFailedIndices = new Set<number>();
+  const savedStorageIndices = new Set<number>();
+  const errorAttemptsByIdx = new Array<number>(files.length).fill(0);
+  const rateLimitWaitsByIdx = new Array<number>(files.length).fill(0);
+  const lastErrorByIdx = new Array<string>(files.length).fill('Extraction failed');
+
   const usedGeneratedFilenames = new Set<string>(
     existingFilenames.map((name) => name.toLowerCase())
   );
@@ -192,16 +199,13 @@ export async function runHighSpeedBatch(params: {
   const compressedCache = new Map<number, Promise<PreparedVisualPayload>>();
   const prefetchAhead = Math.min(4, Math.max(2, concurrency));
   const ensurePrefetched = (idx: number) => {
-    if (idx >= files.length || signal.aborted || fatalAuthStop) return;
+    if (idx < 0 || idx >= files.length || signal.aborted || fatalAuthStop) return;
     if (!compressedCache.has(idx)) {
       const p = prepareMediaPayload(files[idx]);
       p.catch(() => {});
       compressedCache.set(idx, p);
     }
   };
-  for (let i = 0; i < Math.min(prefetchAhead, files.length); i++) {
-    ensurePrefetched(i);
-  }
 
   let pendingItems: ExtractedMetadataItem[] = [];
   const flushPendingItems = () => {
@@ -234,6 +238,24 @@ export async function runHighSpeedBatch(params: {
     );
     if (ready.length === 0) return null;
     return Math.min(...ready.map((k) => k.avgLatencyMs ?? 1600));
+  };
+
+  const waitWhileOffline = async (): Promise<void> => {
+    while (
+      !signal.aborted &&
+      !fatalAuthStop &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine === false
+    ) {
+      const now = Date.now();
+      if (now - lastOfflineLogAt > 5000) {
+        lastOfflineLogAt = now;
+        callbacks.onLog(
+          makeLog('warn', 'Network connection paused — waiting to come back online before retrying...')
+        );
+      }
+      await sleep(2500, signal);
+    }
   };
 
   const pickAvailableKey = (): { key: InternalKeyState | null; waitMs: number; busyWait?: boolean } => {
@@ -285,42 +307,66 @@ export async function runHighSpeedBatch(params: {
     return { key: soonest, waitMs };
   };
 
-  const processSingleFile = async (file: File, fileIdx: number): Promise<void> => {
-    ensurePrefetched(fileIdx + prefetchAhead);
+  let pendingQueue: number[] = Array.from({ length: files.length }, (_, idx) => idx);
+  let retryQueue: number[] = [];
+  let retryPass = 0;
+
+  const processSingleFile = async (
+    file: File,
+    fileIdx: number,
+    nextPrefetchIdx: number | undefined
+  ): Promise<void> => {
+    if (completedFileIndices.has(fileIdx) || permanentDecodeFailedIndices.has(fileIdx)) {
+      return;
+    }
+
+    if (nextPrefetchIdx !== undefined) {
+      ensurePrefetched(nextPrefetchIdx);
+    }
+
     const mediaStorageId = makeMediaStorageId(mediaType, fileIdx, file.name);
-    const storageWritePromise = saveMediaFileToStorage(mediaStorageId, mediaType, file).catch(
-      () => undefined
-    );
+    const storageWritePromise = savedStorageIndices.has(fileIdx)
+      ? Promise.resolve()
+      : saveMediaFileToStorage(mediaStorageId, mediaType, file)
+          .then(() => {
+            savedStorageIndices.add(fileIdx);
+          })
+          .catch(() => undefined);
+
     let compressed: PreparedVisualPayload | null = null;
     try {
       const pendingCompression = compressedCache.get(fileIdx) ?? prepareMediaPayload(file);
       compressedCache.delete(fileIdx);
       compressed = await pendingCompression;
-    } catch (err: unknown) {
+    } catch {
       compressedCache.delete(fileIdx);
-      const reason = err instanceof Error ? err.message : `Failed to decode ${isVideo ? 'video' : 'image'}`;
-      failedFiles.push({ file, reason });
-      completed++;
-      callbacks.onLog(makeLog('error', `Skipped ${file.name}: ${reason}`));
-      callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
-      return;
+      await sleep(450, signal);
+      if (signal.aborted) return;
+      try {
+        compressed = await prepareMediaPayload(file);
+      } catch (err: unknown) {
+        const reason =
+          err instanceof Error ? err.message : `Failed to decode ${isVideo ? 'video' : 'image'}`;
+        permanentDecodeFailedIndices.add(fileIdx);
+        lastErrorByIdx[fileIdx] = reason;
+        failedFiles.push({ file, reason });
+        completed++;
+        callbacks.onLog(makeLog('error', `Skipped unreadable file ${file.name}: ${reason}`));
+        callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+        return;
+      }
     }
 
-    let errorAttempts = 0;
-    let rateLimitWaits = 0;
+    let passLocalErrors = 0;
     let slowSwitches = 0;
-    const maxErrorAttempts = 7;
-    const maxRateLimitWaits = 40;
-    const maxSlowSwitches = 6;
-    let lastError = 'Extraction failed';
+    const maxQuickRetriesPerPass = 2;
+    const maxSlowSwitchesPerPass = 4;
 
     try {
-      while (
-        !signal.aborted &&
-        !fatalAuthStop &&
-        errorAttempts < maxErrorAttempts &&
-        rateLimitWaits < maxRateLimitWaits
-      ) {
+      while (!signal.aborted && !fatalAuthStop) {
+        await waitWhileOffline();
+        if (signal.aborted || fatalAuthStop) break;
+
         const picked = pickAvailableKey();
         if (picked.busyWait) {
           await sleep(picked.waitMs, signal);
@@ -330,7 +376,7 @@ export async function runHighSpeedBatch(params: {
 
         if (!activeKey) {
           fatalAuthStop = true;
-          lastError =
+          lastErrorByIdx[fileIdx] =
             lastExhaustedReason ||
             'All connected API keys failed authentication or ran out of quota/credits.';
           break;
@@ -339,6 +385,7 @@ export async function runHighSpeedBatch(params: {
         if (picked.waitMs > 0) {
           await sleep(picked.waitMs + Math.random() * 250, signal);
           if (signal.aborted || fatalAuthStop) break;
+          continue;
         }
 
         const reqController = new AbortController();
@@ -348,7 +395,7 @@ export async function runHighSpeedBatch(params: {
         // If a faster model is ready, cut off stalled requests after ~12-18s and switch to the faster model
         const fastestOther = getFastestReadyLatency(activeKey.id);
         const canPreemptSlow =
-          fastestOther !== null && fastestOther < 4500 && slowSwitches < maxSlowSwitches;
+          fastestOther !== null && fastestOther < 4500 && slowSwitches < maxSlowSwitchesPerPass;
         const timeoutMs = canPreemptSlow ? Math.max(12000, Math.min(18000, fastestOther * 5)) : 35000;
 
         let timedOutAsSlow = false;
@@ -409,7 +456,7 @@ export async function runHighSpeedBatch(params: {
           if (!response.ok || !payload.metadata) {
             totalRetries++;
             const errMsg = payload.error || rawText.slice(0, 180) || `HTTP ${response.status}`;
-            lastError = errMsg;
+            lastErrorByIdx[fileIdx] = errMsg;
 
             if (payload.authError || response.status === 401) {
               activeKey.status = 'exhausted';
@@ -425,7 +472,8 @@ export async function runHighSpeedBatch(params: {
                   `Key "${activeKey.label}" failed auth (${response.status}): ${errMsg.slice(0, 120)}`
                 )
               );
-              errorAttempts++;
+              callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+              continue;
             } else if (payload.quotaExhausted || response.status === 402) {
               activeKey.status = 'exhausted';
               activeKey.lastError = errMsg;
@@ -440,9 +488,10 @@ export async function runHighSpeedBatch(params: {
                   `${activeKey.label} has no quota/credits: ${errMsg.slice(0, 140)}`
                 )
               );
-              errorAttempts++;
+              callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+              continue;
             } else if (payload.rateLimited || response.status === 429) {
-              rateLimitWaits++;
+              rateLimitWaitsByIdx[fileIdx] += 1;
               // Throttle concurrency on this key to 1 after any rate limit so bursts stop
               activeKey.maxInFlight = 1;
               const now = Date.now();
@@ -470,36 +519,43 @@ export async function runHighSpeedBatch(params: {
                     `${activeKey.label} rate-limited on ${file.name} — switching to faster available model`
                   )
                 );
-              } else {
-                if (now - lastCooldownLogAt > 2000) {
-                  lastCooldownLogAt = now;
-                  callbacks.onLog(
-                    makeLog(
-                      'warn',
-                      `${activeKey.label} rate-limited (${errMsg.slice(0, 90)}) — pausing ${Math.round(
-                        computedCooldown / 1000
-                      )}s`
-                    )
-                  );
-                }
-                await sleep(computedCooldown, signal);
+              } else if (now - lastCooldownLogAt > 2000) {
+                lastCooldownLogAt = now;
+                callbacks.onLog(
+                  makeLog(
+                    'warn',
+                    `${activeKey.label} rate-limited (${errMsg.slice(0, 90)}) — pausing ${Math.round(
+                      computedCooldown / 1000
+                    )}s before auto-retry`
+                  )
+                );
               }
+
+              callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+              continue;
             } else {
-              errorAttempts++;
+              errorAttemptsByIdx[fileIdx] += 1;
+              passLocalErrors += 1;
               // Penalize latency if error took a long time so faster routes take priority
               activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, elapsedMs + 4000);
-              const backoff = Math.min(6000, 650 * errorAttempts + Math.random() * 350);
+              const attemptCount = errorAttemptsByIdx[fileIdx];
+              const backoff = Math.min(8000, 650 * passLocalErrors + Math.random() * 350);
               callbacks.onLog(
                 makeLog(
                   'warn',
-                  `Retry #${errorAttempts} for ${file.name} (${errMsg.slice(0, 100)})`
+                  `Auto-retry #${attemptCount} for ${file.name} (${errMsg.slice(0, 100)})`
                 )
               );
-              await sleep(backoff, signal);
-            }
+              callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
 
-            callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
-            continue;
+              if (passLocalErrors > maxQuickRetriesPerPass) {
+                retryQueue.push(fileIdx);
+                return;
+              }
+
+              await sleep(backoff, signal);
+              continue;
+            }
           }
 
           // Success: update EMA latency & demote persistently slow models if faster ones exist
@@ -511,11 +567,7 @@ export async function runHighSpeedBatch(params: {
               : Math.round(activeKey.avgLatencyMs * 0.65 + elapsedMs * 0.35);
 
           const fastestPeer = getFastestReadyLatency(activeKey.id);
-          if (
-            fastestPeer !== null &&
-            fastestPeer < 3500 &&
-            elapsedMs > 8500
-          ) {
+          if (fastestPeer !== null && fastestPeer < 3500 && elapsedMs > 8500) {
             activeKey.slowStrikes += 1;
             if (activeKey.slowStrikes >= 2) {
               activeKey.status = 'cooldown';
@@ -556,7 +608,11 @@ export async function runHighSpeedBatch(params: {
           }
 
           await storageWritePromise;
-          const totalTries = errorAttempts + rateLimitWaits + slowSwitches + 1;
+          if (completedFileIndices.has(fileIdx)) {
+            return;
+          }
+          const totalTries =
+            errorAttemptsByIdx[fileIdx] + rateLimitWaitsByIdx[fileIdx] + slowSwitches + 1;
           const generatedFilename = allocateUniqueGeneratedFilename(
             payload.metadata.title,
             file.name
@@ -575,6 +631,7 @@ export async function runHighSpeedBatch(params: {
             attempts: totalTries,
           };
 
+          completedFileIndices.add(fileIdx);
           indexedResults.push({ idx: fileIdx, item });
           pendingItems.push(item);
           completed++;
@@ -615,20 +672,37 @@ export async function runHighSpeedBatch(params: {
             continue;
           }
 
-          errorAttempts++;
+          errorAttemptsByIdx[fileIdx] += 1;
+          passLocalErrors += 1;
           const msg =
             err instanceof Error && err.name === 'AbortError'
-              ? 'Request timeout (40s)'
+              ? 'Request timeout (35s)'
               : err instanceof Error
                 ? err.message
                 : String(err);
-          lastError = msg;
+          lastErrorByIdx[fileIdx] = msg;
           activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, 12000);
-          const backoff = Math.min(6000, 750 * errorAttempts + Math.random() * 400);
+
+          const isNetworkFailure =
+            (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+            /failed to fetch|networkerror|load failed|err_network|network request failed/i.test(msg);
+          const backoff = isNetworkFailure
+            ? Math.min(10000, 2500 + passLocalErrors * 1500)
+            : Math.min(8000, 750 * passLocalErrors + Math.random() * 400);
+
           callbacks.onLog(
-            makeLog('warn', `Retry #${errorAttempts} for ${file.name}: ${msg.slice(0, 70)}`)
+            makeLog(
+              'warn',
+              `Auto-retry #${errorAttemptsByIdx[fileIdx]} for ${file.name}: ${msg.slice(0, 70)}`
+            )
           );
           callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+
+          if (passLocalErrors > maxQuickRetriesPerPass) {
+            retryQueue.push(fileIdx);
+            return;
+          }
+
           await sleep(backoff, signal);
         } finally {
           activeKey.inFlight = Math.max(0, activeKey.inFlight - 1);
@@ -636,38 +710,77 @@ export async function runHighSpeedBatch(params: {
           signal.removeEventListener('abort', onParentAbort);
         }
       }
-
-      if (!signal.aborted) {
-        failedFiles.push({ file, reason: lastError });
-        completed++;
-        callbacks.onLog(
-          makeLog('error', `Could not extract ${file.name}: ${lastError.slice(0, 100)}`)
-        );
-        callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
-      }
     } finally {
       compressed = null;
     }
   };
 
   try {
-    const workerCount = Math.min(concurrency, files.length);
-    const workers = Array.from({ length: workerCount }, async (_unused, workerIdx) => {
-      if (workerIdx > 0) {
-        await sleep(workerIdx * 35, signal);
-      }
-      while (!signal.aborted && !fatalAuthStop) {
-        const idx = nextFileIdx++;
-        if (idx >= files.length) break;
-        await processSingleFile(files[idx], idx);
-      }
-    });
+    while (!signal.aborted && !fatalAuthStop && pendingQueue.length > 0) {
+      const currentPassQueue = pendingQueue;
+      pendingQueue = [];
+      retryQueue = [];
 
-    await Promise.all(workers);
+      for (let i = 0; i < Math.min(prefetchAhead, currentPassQueue.length); i++) {
+        ensurePrefetched(currentPassQueue[i]);
+      }
+
+      let queueCursor = 0;
+      const workerCount = Math.min(concurrency, currentPassQueue.length);
+      const workers = Array.from({ length: workerCount }, async (_unused, workerIdx) => {
+        if (workerIdx > 0) {
+          await sleep(workerIdx * 35, signal);
+        }
+        while (!signal.aborted && !fatalAuthStop) {
+          const cursor = queueCursor++;
+          if (cursor >= currentPassQueue.length) break;
+          const fileIdx = currentPassQueue[cursor];
+          const lookAheadIdx = currentPassQueue[cursor + prefetchAhead];
+          await processSingleFile(files[fileIdx], fileIdx, lookAheadIdx);
+        }
+      });
+
+      await Promise.all(workers);
+
+      if (signal.aborted || fatalAuthStop) {
+        break;
+      }
+
+      if (retryQueue.length > 0) {
+        retryPass += 1;
+        pendingQueue = retryQueue;
+        retryQueue = [];
+        const passPauseMs = Math.min(12000, 1200 * retryPass);
+        callbacks.onLog(
+          makeLog(
+            'warn',
+            `Auto-retry pass #${retryPass}: ${pendingQueue.length} remaining ${itemNoun} queued until all files complete (resuming in ${(
+              passPauseMs / 1000
+            ).toFixed(1)}s)...`
+          )
+        );
+        await waitWhileOffline();
+        await sleep(passPauseMs, signal);
+      }
+    }
   } finally {
     compressedCache.clear();
     window.clearInterval(flushTimer);
     flushPendingItems();
+  }
+
+  if (fatalAuthStop && !signal.aborted) {
+    for (let idx = 0; idx < files.length; idx++) {
+      if (!completedFileIndices.has(idx) && !permanentDecodeFailedIndices.has(idx)) {
+        failedFiles.push({
+          file: files[idx],
+          reason:
+            lastErrorByIdx[idx] ||
+            lastExhaustedReason ||
+            'All connected API keys failed authentication or ran out of quota/credits.',
+        });
+      }
+    }
   }
 
   const results = indexedResults
@@ -681,7 +794,7 @@ export async function runHighSpeedBatch(params: {
         failedFiles.length > 0 ? 'warn' : 'info',
         `Completed ${results.length}/${files.length} ${itemNoun} in ${durationSeconds.toFixed(
           1
-        )}s (${totalRetries} retries${failedFiles.length > 0 ? `, ${failedFiles.length} failed` : ''}).`
+        )}s (${totalRetries} retries${failedFiles.length > 0 ? `, ${failedFiles.length} stopped` : ''}).`
       )
     );
   }
