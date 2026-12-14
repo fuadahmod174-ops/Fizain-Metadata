@@ -852,6 +852,9 @@ function WorkspaceApp() {
         useServerGeminiFallback: hasServerGeminiKey && useServerFallback,
         targetFormat: primaryBatchFormat,
         mediaType: mode,
+        existingFilenames: appendToExisting
+          ? existingResults.map((r) => r.customFilename || r.originalFilename)
+          : [],
         signal: controller.signal,
         callbacks: {
           onLog: (entry) => {

@@ -335,7 +335,7 @@ export function FolderExportSection({
                 <span className="text-[11px] text-zinc-400">
                   CSV Filename Formats{' '}
                   <span className="text-zinc-500">
-                    ({targetFormats.length} selected{targetFormats.length > 1 ? ' · 1 folder each' : ''})
+                    ({targetFormats.length} selected{targetFormats.length > 1 ? ' · 1 folder' : ''})
                   </span>
                 </span>
                 <button
@@ -400,12 +400,12 @@ export function FolderExportSection({
             }`}
           >
             {targetFormats.length > 1
-              ? `Multi-format export enabled (${targetFormats.length} formats): creates a separate folder inside the ZIP for each format (${targetFormats
+              ? `Multi-format export enabled (${targetFormats.length} formats): puts all embedded images and CSVs together inside one download folder (${targetFormats
                   .map((f) => (f === 'original' ? 'original' : f))
                   .join(', ')}).`
               : targetFormats[0] === 'original'
-                ? 'Keeps your exact uploaded filenames in the CSV. Upload the same files to Adobe Stock/portals before submitting the CSV.'
-                : `Rewrites CSV filenames to .${targetFormats[0]} — only use this if the assets uploaded to Adobe Stock/portals end in .${targetFormats[0]} (otherwise switch to Original).`}
+                ? 'Keeps each file’s original extension while automatically renaming embedded images and CSV rows to match your generated titles.'
+                : `Converts CSV and embedded image filenames to .${targetFormats[0]} in the downloaded folder.`}
           </p>
         </div>
       </div>

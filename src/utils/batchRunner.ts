@@ -1,6 +1,6 @@
 import type { ConnectedKey } from '../data/models';
 import type { TargetFormat } from '../lib/firebase';
-import type { ExtractedMetadataItem } from './csvExporter';
+import { makeSeoFilenameFromTitle, type ExtractedMetadataItem } from './csvExporter';
 import { compressImageForAI } from './imageProcessor';
 import { extractVideoStoryboardForAI } from './videoProcessor';
 import { makeMediaStorageId, saveMediaFileToStorage } from './mediaStorage';
@@ -72,6 +72,7 @@ export async function runHighSpeedBatch(params: {
   useServerGeminiFallback: boolean;
   targetFormat: TargetFormat;
   mediaType?: 'image' | 'video';
+  existingFilenames?: string[];
   signal: AbortSignal;
   callbacks: BatchCallbacks;
 }): Promise<{
@@ -87,6 +88,7 @@ export async function runHighSpeedBatch(params: {
     useServerGeminiFallback,
     targetFormat,
     mediaType = 'image',
+    existingFilenames = [],
     signal,
     callbacks,
   } = params;
@@ -154,6 +156,26 @@ export async function runHighSpeedBatch(params: {
   let fatalAuthStop = false;
   const indexedResults: Array<{ idx: number; item: ExtractedMetadataItem }> = [];
   const failedFiles: FailedBatchFile[] = [];
+  const usedGeneratedFilenames = new Set<string>(
+    existingFilenames.map((name) => name.toLowerCase())
+  );
+
+  const allocateUniqueGeneratedFilename = (title: string, originalName: string): string => {
+    const baseCandidate = makeSeoFilenameFromTitle(title, originalName);
+    let candidate = baseCandidate;
+    if (usedGeneratedFilenames.has(candidate.toLowerCase())) {
+      const dotIdx = baseCandidate.lastIndexOf('.');
+      const stem = dotIdx > 0 ? baseCandidate.slice(0, dotIdx) : baseCandidate;
+      const ext = dotIdx > 0 ? baseCandidate.slice(dotIdx) : '';
+      let counter = 2;
+      while (usedGeneratedFilenames.has(`${stem}_${counter}${ext}`.toLowerCase())) {
+        counter++;
+      }
+      candidate = `${stem}_${counter}${ext}`;
+    }
+    usedGeneratedFilenames.add(candidate.toLowerCase());
+    return candidate;
+  };
 
   type PreparedVisualPayload = {
     base64: string;
@@ -535,9 +557,14 @@ export async function runHighSpeedBatch(params: {
 
           await storageWritePromise;
           const totalTries = errorAttempts + rateLimitWaits + slowSwitches + 1;
+          const generatedFilename = allocateUniqueGeneratedFilename(
+            payload.metadata.title,
+            file.name
+          );
           const item: ExtractedMetadataItem = {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             originalFilename: file.name,
+            customFilename: generatedFilename,
             mediaStorageId,
             title: payload.metadata.title,
             description: payload.metadata.description,

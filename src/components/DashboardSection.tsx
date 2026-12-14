@@ -353,6 +353,14 @@ export function DashboardSection({
                           title={`Original: ${row.originalFilename}`}
                           className="w-full bg-transparent border border-transparent hover:border-white/10 focus:border-red-500/60 focus:bg-black/50 rounded px-1.5 py-0.5 font-mono text-zinc-200 focus:outline-none"
                         />
+                        {csvFilename.toLowerCase() !== row.originalFilename.toLowerCase() && (
+                          <div
+                            className="px-1.5 text-[10px] font-mono text-zinc-500 truncate"
+                            title={`Original: ${row.originalFilename}`}
+                          >
+                            orig: {row.originalFilename}
+                          </div>
+                        )}
                       </td>
                       <td className="py-1 px-3 min-w-[240px]">
                         <input

@@ -344,7 +344,7 @@ export function VideoExportSection({
                 <span className="text-[11px] text-zinc-400">
                   Video Filename Formats{' '}
                   <span className="text-zinc-500">
-                    ({targetFormats.length} selected{targetFormats.length > 1 ? ' · 1 folder each' : ''})
+                    ({targetFormats.length} selected{targetFormats.length > 1 ? ' · 1 folder' : ''})
                   </span>
                 </span>
                 <button
@@ -409,12 +409,12 @@ export function VideoExportSection({
             }`}
           >
             {targetFormats.length > 1
-              ? `Multi-format video export (${targetFormats.length} formats): creates one dedicated folder per format inside the ZIP (${targetFormats
+              ? `Multi-format video export (${targetFormats.length} formats): puts all embedded videos and CSVs together inside one download folder (${targetFormats
                   .map((f) => (f === 'original' ? 'original' : f))
                   .join(', ')}).`
               : targetFormats[0] === 'original'
-                ? 'Keeps your exact uploaded video filenames in the CSV (supports .mp4, .mov, .webm, etc.).'
-                : `Rewrites CSV video filenames to .${targetFormats[0]} — use this when your stock portal uploads end in .${targetFormats[0]}.`}
+                ? 'Keeps each video’s original extension while automatically renaming embedded videos and CSV rows to match your generated titles.'
+                : `Rewrites CSV and bundled video filenames to .${targetFormats[0]} inside the downloaded folder.`}
           </p>
         </div>
       </div>

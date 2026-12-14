@@ -510,7 +510,7 @@ function sanitizeFilenameSegment(raw: string): string {
 
 export function makeSeoFilenameFromTitle(title: string, originalFilename: string): string {
   const dotIdx = originalFilename.lastIndexOf('.');
-  const ext = dotIdx > 0 ? originalFilename.slice(dotIdx) : '';
+  const ext = dotIdx > 0 ? originalFilename.slice(dotIdx).toLowerCase() : '';
   const slug = cleanSingleLine(title)
     .toLowerCase()
     .replace(/[^a-z0-9\s-]+/g, ' ')
