@@ -3,7 +3,12 @@ import type { TargetFormat } from '../lib/firebase';
 import { makeSeoFilenameFromTitle, type ExtractedMetadataItem } from './csvExporter';
 import { compressImageForAI, renderFallbackDescriptorJpeg } from './imageProcessor';
 import { extractVideoStoryboardForAI } from './videoProcessor';
-import { makeMediaStorageId, saveMediaFileToStorage } from './mediaStorage';
+import {
+  getMediaFileFromStorage,
+  getR2ObjectRef,
+  makeMediaStorageId,
+  saveMediaFileToStorage,
+} from './mediaStorage';
 
 export interface LogEntry {
   id: string;
@@ -12,8 +17,19 @@ export interface LogEntry {
   message: string;
 }
 
+export type BatchInputFile =
+  | File
+  | {
+      file?: File;
+      storageId?: string;
+      name: string;
+      size?: number;
+      mimeType?: string;
+    };
+
 export interface FailedBatchFile {
   file: File;
+  storageId?: string;
   reason: string;
 }
 
@@ -67,7 +83,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 export async function runHighSpeedBatch(params: {
-  files: File[];
+  files: BatchInputFile[];
   keys: ConnectedKey[];
   useServerGeminiFallback: boolean;
   targetFormat: TargetFormat;
@@ -192,8 +208,31 @@ export async function runHighSpeedBatch(params: {
     height?: number;
   };
 
-  const prepareMediaPayload = (file: File): Promise<PreparedVisualPayload> =>
-    isVideo ? extractVideoStoryboardForAI(file) : compressImageForAI(file);
+  const getEntryName = (entry: BatchInputFile): string =>
+    entry instanceof File ? entry.name : entry.name;
+
+  const getEntryStorageId = (entry: BatchInputFile, fileIdx: number): string => {
+    if (!(entry instanceof File) && entry.storageId) return entry.storageId;
+    return makeMediaStorageId(mediaType, fileIdx, getEntryName(entry));
+  };
+
+  const resolveEntryFile = async (entry: BatchInputFile, storageId: string): Promise<File> => {
+    if (entry instanceof File) return entry;
+    if (entry.file) return entry.file;
+    const fromStorage = await getMediaFileFromStorage(storageId);
+    if (fromStorage) return fromStorage;
+    return new File([], entry.name, { type: entry.mimeType || 'application/octet-stream' });
+  };
+
+  const prepareMediaPayload = async (
+    entry: BatchInputFile,
+    storageId: string
+  ): Promise<PreparedVisualPayload> => {
+    const resolvedFile = await resolveEntryFile(entry, storageId);
+    return isVideo
+      ? extractVideoStoryboardForAI(resolvedFile)
+      : compressImageForAI(resolvedFile);
+  };
 
   // Look-ahead media preparation cache so workers don't stall decoding/resizing images or video frames sequentially
   const compressedCache = new Map<number, Promise<PreparedVisualPayload>>();
@@ -201,7 +240,8 @@ export async function runHighSpeedBatch(params: {
   const ensurePrefetched = (idx: number) => {
     if (idx < 0 || idx >= files.length || signal.aborted || fatalAuthStop) return;
     if (!compressedCache.has(idx)) {
-      const p = prepareMediaPayload(files[idx]);
+      const storageId = getEntryStorageId(files[idx], idx);
+      const p = prepareMediaPayload(files[idx], storageId);
       p.catch(() => {});
       compressedCache.set(idx, p);
     }
@@ -312,7 +352,7 @@ export async function runHighSpeedBatch(params: {
   let retryPass = 0;
 
   const processSingleFile = async (
-    file: File,
+    entry: BatchInputFile,
     fileIdx: number,
     nextPrefetchIdx: number | undefined
   ): Promise<void> => {
@@ -324,18 +364,23 @@ export async function runHighSpeedBatch(params: {
       ensurePrefetched(nextPrefetchIdx);
     }
 
-    const mediaStorageId = makeMediaStorageId(mediaType, fileIdx, file.name);
-    const storageWritePromise = savedStorageIndices.has(fileIdx)
-      ? Promise.resolve()
-      : saveMediaFileToStorage(mediaStorageId, mediaType, file)
-          .then(() => {
-            savedStorageIndices.add(fileIdx);
-          })
-          .catch(() => undefined);
+    const entryName = getEntryName(entry);
+    const mediaStorageId = getEntryStorageId(entry, fileIdx);
+    const localFile = entry instanceof File ? entry : entry.file;
+
+    const storageWritePromise =
+      savedStorageIndices.has(fileIdx) || getR2ObjectRef(mediaStorageId) || !localFile
+        ? Promise.resolve()
+        : saveMediaFileToStorage(mediaStorageId, mediaType, localFile)
+            .then(() => {
+              savedStorageIndices.add(fileIdx);
+            })
+            .catch(() => undefined);
 
     let compressed: PreparedVisualPayload | null = null;
     try {
-      const pendingCompression = compressedCache.get(fileIdx) ?? prepareMediaPayload(file);
+      const pendingCompression =
+        compressedCache.get(fileIdx) ?? prepareMediaPayload(entry, mediaStorageId);
       compressedCache.delete(fileIdx);
       compressed = await pendingCompression;
     } catch {
@@ -343,18 +388,23 @@ export async function runHighSpeedBatch(params: {
       await sleep(300, signal);
       if (signal.aborted) return;
       try {
-        compressed = await prepareMediaPayload(file);
+        compressed = await prepareMediaPayload(entry, mediaStorageId);
       } catch {
+        const fallbackSource =
+          localFile ??
+          new File([], entryName, {
+            type: !(entry instanceof File) ? entry.mimeType || 'application/octet-stream' : 'application/octet-stream',
+          });
         const fallbackB64 = renderFallbackDescriptorJpeg(
-          file,
+          fallbackSource,
           isVideo ? 'STOCK VIDEO' : 'STOCK ASSET'
         );
         if (fallbackB64) {
           compressed = { base64: fallbackB64, mimeType: 'image/jpeg' };
         } else {
           permanentDecodeFailedIndices.add(fileIdx);
-          lastErrorByIdx[fileIdx] = `Failed to prepare ${file.name}`;
-          failedFiles.push({ file, reason: lastErrorByIdx[fileIdx] });
+          lastErrorByIdx[fileIdx] = `Failed to prepare ${entryName}`;
+          failedFiles.push({ file: fallbackSource, storageId: mediaStorageId, reason: lastErrorByIdx[fileIdx] });
           completed++;
           callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
           return;
@@ -424,7 +474,7 @@ export async function runHighSpeedBatch(params: {
               customModelName: activeKey.customModelName,
               imageBase64: compressed.base64,
               mimeType: compressed.mimeType,
-              filename: file.name,
+              filename: entryName,
               targetFormat,
               mediaType,
               ...(isVideo && compressed.durationSec
@@ -521,7 +571,7 @@ export async function runHighSpeedBatch(params: {
                 callbacks.onLog(
                   makeLog(
                     'warn',
-                    `${activeKey.label} rate-limited on ${file.name} — switching to faster available model`
+                    `${activeKey.label} rate-limited on ${entryName} — switching to faster available model`
                   )
                 );
               } else if (now - lastCooldownLogAt > 2000) {
@@ -548,7 +598,7 @@ export async function runHighSpeedBatch(params: {
               callbacks.onLog(
                 makeLog(
                   'warn',
-                  `Auto-retry #${attemptCount} for ${file.name} (${errMsg.slice(0, 100)})`
+                  `Auto-retry #${attemptCount} for ${entryName} (${errMsg.slice(0, 100)})`
                 )
               );
               callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
@@ -620,11 +670,11 @@ export async function runHighSpeedBatch(params: {
             errorAttemptsByIdx[fileIdx] + rateLimitWaitsByIdx[fileIdx] + slowSwitches + 1;
           const generatedFilename = allocateUniqueGeneratedFilename(
             payload.metadata.title,
-            file.name
+            entryName
           );
           const item: ExtractedMetadataItem = {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            originalFilename: file.name,
+            originalFilename: entryName,
             customFilename: generatedFilename,
             mediaStorageId,
             title: payload.metadata.title,
@@ -644,7 +694,7 @@ export async function runHighSpeedBatch(params: {
           callbacks.onLog(
             makeLog(
               'success',
-              `[${completed}/${files.length}] ${file.name} via ${item.modelUsed} (${(
+              `[${completed}/${files.length}] ${entryName} via ${item.modelUsed} (${(
                 elapsedMs / 1000
               ).toFixed(1)}s)${totalTries > 1 ? ` · recovered` : ''}`
             )
@@ -670,7 +720,7 @@ export async function runHighSpeedBatch(params: {
                 'warn',
                 `${activeKey.label} took >${(timeoutMs / 1000).toFixed(
                   0
-                )}s on ${file.name} — moving to faster model`
+                )}s on ${entryName} — moving to faster model`
               )
             );
             callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
@@ -698,7 +748,7 @@ export async function runHighSpeedBatch(params: {
           callbacks.onLog(
             makeLog(
               'warn',
-              `Auto-retry #${errorAttemptsByIdx[fileIdx]} for ${file.name}: ${msg.slice(0, 70)}`
+              `Auto-retry #${errorAttemptsByIdx[fileIdx]} for ${entryName}: ${msg.slice(0, 70)}`
             )
           );
           callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
@@ -777,8 +827,14 @@ export async function runHighSpeedBatch(params: {
   if (fatalAuthStop && !signal.aborted) {
     for (let idx = 0; idx < files.length; idx++) {
       if (!completedFileIndices.has(idx) && !permanentDecodeFailedIndices.has(idx)) {
+        const entry = files[idx];
+        const fallbackFile =
+          entry instanceof File
+            ? entry
+            : entry.file ?? new File([], entry.name, { type: entry.mimeType || 'application/octet-stream' });
         failedFiles.push({
-          file: files[idx],
+          file: fallbackFile,
+          storageId: !(entry instanceof File) ? entry.storageId : undefined,
           reason:
             lastErrorByIdx[idx] ||
             lastExhaustedReason ||

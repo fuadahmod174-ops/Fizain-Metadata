@@ -10,6 +10,7 @@ import {
   readDroppedVideoItems,
   type DetectedVideoFile,
 } from '../utils/videoProcessor';
+import { getDetectedFileName, getDetectedFileSize } from '../utils/imageProcessor';
 import type { VideoTargetFormat } from '../lib/firebase';
 
 interface VideoExportSectionProps {
@@ -20,6 +21,7 @@ interface VideoExportSectionProps {
   targetFormats: VideoTargetFormat[];
   isProcessing: boolean;
   canStart: boolean;
+  uploadProgress?: { done: number; total: number } | null;
   onRequireAuth: () => void;
   onFilesSelected: (files: DetectedVideoFile[], folderName: string) => void;
   onClearFiles: () => void;
@@ -57,6 +59,7 @@ export function VideoExportSection({
   targetFormats,
   isProcessing,
   canStart,
+  uploadProgress,
   onRequireAuth,
   onFilesSelected,
   onClearFiles,
@@ -76,13 +79,15 @@ export function VideoExportSection({
     return files.slice(0, previewLimit).map((item) => {
       const slashIdx = item.relativePath.lastIndexOf('/');
       const folderPart = slashIdx > 0 ? item.relativePath.slice(0, slashIdx) : '';
-      const ext = item.file.name.split('.').pop()?.toUpperCase() || 'VID';
+      const name = getDetectedFileName(item);
+      const sizeBytes = getDetectedFileSize(item);
+      const ext = name.split('.').pop()?.toUpperCase() || 'VID';
       return {
         relativePath: item.relativePath,
         folderPart,
-        name: item.file.name,
+        name,
         ext: ext.slice(0, 5),
-        size: formatBytes(item.file.size),
+        size: formatBytes(sizeBytes),
       };
     });
   }, [files, previewLimit]);
@@ -136,7 +141,7 @@ export function VideoExportSection({
   const formatSummary = useMemo(() => {
     const counts = new Map<string, number>();
     for (const item of files) {
-      const ext = (item.file.name.split('.').pop() || '').toUpperCase();
+      const ext = (getDetectedFileName(item).split('.').pop() || '').toUpperCase();
       if (ext) counts.set(ext, (counts.get(ext) || 0) + 1);
     }
     return Array.from(counts.entries())
@@ -152,7 +157,13 @@ export function VideoExportSection({
       <div className="lg:col-span-5 surface-3d rounded-xl p-4 flex flex-col justify-between gap-2.5">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-white tracking-tight">2. Video Folder</h2>
-          <span className="text-[11px] text-zinc-500">Analyzes keyframes locally</span>
+          <span className="text-[11px] text-zinc-500">
+            {uploadProgress && uploadProgress.done < uploadProgress.total
+              ? `Saving ${uploadProgress.done}/${uploadProgress.total}...`
+              : files.length > 0
+                ? 'Saved 1h after finish'
+                : 'Kept 1h after finish'}
+          </span>
         </div>
 
         <div

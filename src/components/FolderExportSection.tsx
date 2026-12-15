@@ -6,6 +6,8 @@ import {
 } from '../utils/csvExporter';
 import {
   extractFolderName,
+  getDetectedFileName,
+  getDetectedFileSize,
   isBrowserPreviewableImage,
   normalizeSelectedFiles,
   readDroppedItems,
@@ -21,6 +23,7 @@ interface FolderExportSectionProps {
   targetFormats: TargetFormat[];
   isProcessing: boolean;
   canStart: boolean;
+  uploadProgress?: { done: number; total: number } | null;
   onRequireAuth: () => void;
   onFilesSelected: (files: DetectedImageFile[], folderName: string) => void;
   onClearFiles: () => void;
@@ -59,6 +62,7 @@ export function FolderExportSection({
   targetFormats,
   isProcessing,
   canStart,
+  uploadProgress,
   onRequireAuth,
   onFilesSelected,
   onClearFiles,
@@ -74,20 +78,22 @@ export function FolderExportSection({
   const [isDragging, setIsDragging] = useState(false);
   const [previewLimit, setPreviewLimit] = useState(120);
 
-  // Create lightweight preview URLs only for browser-renderable images (up to previewLimit)
+  // Create lightweight preview URLs only for browser-renderable local images (up to previewLimit)
   const previews = useMemo(() => {
     return files.slice(0, previewLimit).map((item) => {
       const slashIdx = item.relativePath.lastIndexOf('/');
       const folderPart = slashIdx > 0 ? item.relativePath.slice(0, slashIdx) : '';
-      const canPreview = isBrowserPreviewableImage(item.file.name);
-      const ext = (item.file.name.split('.').pop() || 'FILE').toUpperCase().slice(0, 5);
+      const name = getDetectedFileName(item);
+      const sizeBytes = getDetectedFileSize(item);
+      const canPreview = Boolean(item.file) && isBrowserPreviewableImage(name);
+      const ext = (name.split('.').pop() || 'FILE').toUpperCase().slice(0, 5);
       return {
         relativePath: item.relativePath,
         folderPart,
-        name: item.file.name,
+        name,
         ext,
-        size: formatBytes(item.file.size),
-        url: canPreview ? URL.createObjectURL(item.file) : '',
+        size: formatBytes(sizeBytes),
+        url: canPreview && item.file ? URL.createObjectURL(item.file) : '',
       };
     });
   }, [files, previewLimit]);
@@ -147,17 +153,23 @@ export function FolderExportSection({
   };
 
   const jpgCount = useMemo(
-    () => files.filter((f) => /\.(jpe?g)$/i.test(f.file.name)).length,
+    () => files.filter((f) => /\.(jpe?g)$/i.test(getDetectedFileName(f))).length,
     [files]
   );
 
   return (
     <section id="workspace" className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-      {/* Left: Folder Picker + Detected JPG Files List */}
+      {/* Left: Folder Picker + Detected Files List */}
       <div className="lg:col-span-5 surface-3d rounded-xl p-4 flex flex-col justify-between gap-2.5">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-white tracking-tight">2. Image Folder</h2>
-          <span className="text-[11px] text-zinc-500">Auto-deleted after CSV</span>
+          <span className="text-[11px] text-zinc-500">
+            {uploadProgress && uploadProgress.done < uploadProgress.total
+              ? `Saving ${uploadProgress.done}/${uploadProgress.total}...`
+              : files.length > 0
+                ? 'Saved 1h after finish'
+                : 'Kept 1h after finish'}
+          </span>
         </div>
 
         <div

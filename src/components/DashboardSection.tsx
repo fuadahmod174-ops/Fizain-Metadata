@@ -6,7 +6,6 @@ import {
   Terminal,
   FileSpreadsheet,
   History,
-  Shield,
   RotateCcw,
   AlertTriangle,
   Sparkles,
@@ -163,11 +162,17 @@ export function DashboardSection({
               <button
                 type="button"
                 onClick={onClearSessionNow}
-                title="Clear exported items and browser storage now"
+                title="Files stay saved for 1 hour — click to delete saved files now"
                 className="btn-3d-dark py-2 px-2.5 rounded-lg text-[11px] font-mono tabular-nums text-zinc-300 hover:text-red-300 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <Shield className="w-3 h-3 text-red-400" />
-                <span>Auto-clear {autoCleanSeconds}s</span>
+                <Trash2 className="w-3 h-3 text-red-400" />
+                <span>
+                  Saved{' '}
+                  {autoCleanSeconds >= 60
+                    ? `${Math.floor(autoCleanSeconds / 60)}m ${String(autoCleanSeconds % 60).padStart(2, '0')}s`
+                    : `${autoCleanSeconds}s`}{' '}
+                  · Delete
+                </span>
               </button>
             )}
 
@@ -308,8 +313,8 @@ export function DashboardSection({
           {hasStoredMedia && (
             <div className="mb-3 rounded-lg px-3 py-2 bg-emerald-950/25 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-200">
               <span>
-                <strong className="font-semibold">Browser Storage Ready:</strong> Downloads bundle each{' '}
-                {mediaMode === 'video' ? 'video' : 'image'} (embedded with 5-star rating, Title, Tags, Comments &amp; AI-clean metadata) alongside your CSVs in one folder.
+                <strong className="font-semibold">Cloud Storage Ready:</strong> Files stay saved for 1 hour (even across page refreshes) and bundle each{' '}
+                {mediaMode === 'video' ? 'video' : 'image'} with 5-star EXIF &amp; AI-clean metadata alongside your CSVs in one folder.
               </span>
             </div>
           )}

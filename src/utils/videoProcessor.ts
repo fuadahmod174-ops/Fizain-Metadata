@@ -6,8 +6,14 @@ import {
 } from './imageProcessor';
 
 export interface DetectedVideoFile {
-  file: File;
+  file?: File;
   relativePath: string;
+  storageId?: string;
+  name?: string;
+  size?: number;
+  mimeType?: string;
+  r2Key?: string;
+  uploaded?: boolean;
 }
 
 export interface VideoStoryboardPayload {

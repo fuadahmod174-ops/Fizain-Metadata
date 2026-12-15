@@ -38,13 +38,34 @@ import {
 } from './utils/csvExporter';
 import {
   clearModeMediaFromStorage,
-  cleanupR2SessionForMode,
   deleteMediaFilesFromStorage,
+  makeMediaStorageId,
   startR2SessionForMode,
+  uploadFolderFilesToR2InBackground,
+  waitForSessionUploads,
 } from './utils/mediaStorage';
-import type { DetectedImageFile } from './utils/imageProcessor';
+import { createR2TempSessionId } from './utils/r2TempStorage';
+import {
+  deleteR2PersistedSession,
+  R2_RETENTION_MS,
+  R2_RETENTION_SECONDS,
+  restoreR2SessionForMode,
+  syncSessionManifestToR2,
+  type R2PersistedSession,
+  type R2SessionFileMeta,
+} from './utils/r2SessionManager';
+import {
+  getDetectedFileName,
+  getDetectedFileSize,
+  type DetectedImageFile,
+} from './utils/imageProcessor';
 import type { DetectedVideoFile } from './utils/videoProcessor';
-import { runHighSpeedBatch, type FailedBatchFile, type LogEntry } from './utils/batchRunner';
+import {
+  runHighSpeedBatch,
+  type BatchInputFile,
+  type FailedBatchFile,
+  type LogEntry,
+} from './utils/batchRunner';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginGate } from './components/LoginGate';
 import { ModelPoolSection } from './components/ModelPoolSection';
@@ -54,9 +75,33 @@ import { DashboardSection } from './components/DashboardSection';
 
 const KEYS_STORAGE_PREFIX = 'fizainmetadata_keys_v1_';
 const LEGACY_KEYS_STORAGE_PREFIX = 'crimsonstock_keys_v1_';
-const AUTO_CLEAR_SECONDS = 60;
 
 type WorkspaceMode = 'image' | 'video';
+
+function toBatchInputs(items: Array<DetectedImageFile | DetectedVideoFile>): BatchInputFile[] {
+  return items.map((item) => ({
+    file: item.file,
+    storageId: item.storageId,
+    name: getDetectedFileName(item),
+    size: getDetectedFileSize(item),
+    mimeType: item.file?.type || item.mimeType || 'application/octet-stream',
+  }));
+}
+
+function metaToDetectedFiles(
+  sessionId: string,
+  metaFiles: R2SessionFileMeta[]
+): Array<DetectedImageFile & DetectedVideoFile> {
+  return metaFiles.map((f) => ({
+    relativePath: f.relativePath || f.name,
+    storageId: f.storageId,
+    name: f.name,
+    size: f.size,
+    mimeType: f.mimeType,
+    r2Key: f.r2Key || `temp/${sessionId}/${f.storageId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-100)}`,
+    uploaded: f.uploaded,
+  }));
+}
 
 const ALL_IMAGE_TARGET_FORMATS: TargetFormat[] = [
   'original',
@@ -212,6 +257,12 @@ function WorkspaceApp() {
   const [videoFailedFiles, setVideoFailedFiles] = useState<FailedBatchFile[]>([]);
 
   const [activeJobMode, setActiveJobMode] = useState<WorkspaceMode | null>(null);
+  const [uploadProgressByMode, setUploadProgressByMode] = useState<
+    Record<WorkspaceMode, { done: number; total: number } | null>
+  >({
+    image: null,
+    video: null,
+  });
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<{
     done: number;
@@ -226,6 +277,23 @@ function WorkspaceApp() {
   const autoCleanTimersRef = useRef<Record<WorkspaceMode, number | null>>({
     image: null,
     video: null,
+  });
+  const uploadTokenRef = useRef<Record<WorkspaceMode, number>>({
+    image: 0,
+    video: 0,
+  });
+  const r2SessionRef = useRef<Record<WorkspaceMode, R2PersistedSession | null>>({
+    image: null,
+    video: null,
+  });
+  const pendingResumeRef = useRef<Record<WorkspaceMode, BatchInputFile[] | null>>({
+    image: null,
+    video: null,
+  });
+  const [resumeTick, setResumeTick] = useState(0);
+  const lastManifestSyncAtRef = useRef<Record<WorkspaceMode, number>>({
+    image: 0,
+    video: 0,
   });
 
   useEffect(() => {
@@ -444,7 +512,13 @@ function WorkspaceApp() {
 
   const clearExportSessionData = useCallback(
     (mode: WorkspaceMode, reason?: string) => {
+      uploadTokenRef.current[mode] += 1;
+      pendingResumeRef.current[mode] = null;
+      const existingSession = r2SessionRef.current[mode];
+      r2SessionRef.current[mode] = null;
       cancelAutoClean(mode);
+      setUploadProgressByMode((prev) => ({ ...prev, [mode]: null }));
+      void deleteR2PersistedSession(mode, existingSession?.sessionId);
       void clearModeMediaFromStorage(mode);
       if (mode === 'video') {
         setVideoFiles([]);
@@ -475,35 +549,61 @@ function WorkspaceApp() {
   );
 
   const startAutoCleanCountdown = useCallback(
-    (mode: WorkspaceMode) => {
+    (mode: WorkspaceMode, initialSeconds = R2_RETENTION_SECONDS) => {
       cancelAutoClean(mode);
       const setCountdown = mode === 'video' ? setVideoAutoCleanSeconds : setAutoCleanSeconds;
       const label = mode === 'video' ? 'videos' : 'images';
-      setCountdown(AUTO_CLEAR_SECONDS);
+      const expiresAt = Date.now() + Math.max(1, initialSeconds) * 1000;
+      setCountdown(Math.max(1, initialSeconds));
+
       autoCleanTimersRef.current[mode] = window.setInterval(() => {
-        setCountdown((prev) => {
-          if (prev === null) return null;
-          if (prev <= 1) {
-            const activeTimer = autoCleanTimersRef.current[mode];
-            if (activeTimer !== null) clearInterval(activeTimer);
-            autoCleanTimersRef.current[mode] = null;
-            clearExportSessionData(
-              mode,
-              `Cleaned exported ${label} & session data after 1 minute for safety.`
-            );
-            return null;
-          }
-          return prev - 1;
-        });
+        const remaining = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+        if (remaining <= 0) {
+          const activeTimer = autoCleanTimersRef.current[mode];
+          if (activeTimer !== null) clearInterval(activeTimer);
+          autoCleanTimersRef.current[mode] = null;
+          setCountdown(null);
+          clearExportSessionData(
+            mode,
+            `Removed saved ${label} after 1-hour retention window.`
+          );
+          return;
+        }
+        setCountdown(remaining);
       }, 1000);
     },
     [cancelAutoClean, clearExportSessionData]
   );
 
+  const persistSessionUpdate = useCallback(
+    (
+      mode: WorkspaceMode,
+      patch?: Partial<R2PersistedSession>,
+      options?: { force?: boolean; keepalive?: boolean }
+    ) => {
+      const current = r2SessionRef.current[mode];
+      if (!current) return;
+      const updated: R2PersistedSession = {
+        ...current,
+        ...patch,
+        updatedAt: Date.now(),
+      };
+      r2SessionRef.current[mode] = updated;
+      const now = Date.now();
+      if (options?.force || now - lastManifestSyncAtRef.current[mode] >= 1200) {
+        lastManifestSyncAtRef.current[mode] = now;
+        void syncSessionManifestToR2(updated, Boolean(options?.keepalive));
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     const onPageHide = () => {
-      void cleanupR2SessionForMode('image');
-      void cleanupR2SessionForMode('video');
+      const imgSess = r2SessionRef.current.image;
+      const vidSess = r2SessionRef.current.video;
+      if (imgSess) void syncSessionManifestToR2({ ...imgSess, updatedAt: Date.now() }, true);
+      if (vidSess) void syncSessionManifestToR2({ ...vidSess, updatedAt: Date.now() }, true);
     };
     window.addEventListener('pagehide', onPageHide);
     return () => {
@@ -513,6 +613,137 @@ function WorkspaceApp() {
       if (timerRef.current !== null) clearInterval(timerRef.current);
     };
   }, []);
+
+  // Restore cloud R2 sessions across browser refresh without relying on browser storage
+  useEffect(() => {
+    let cancelled = false;
+    const restore = async () => {
+      const [imgRestored, vidRestored] = await Promise.all([
+        restoreR2SessionForMode('image'),
+        restoreR2SessionForMode('video'),
+      ]);
+      if (cancelled) return;
+
+      let switchModeTo: WorkspaceMode | null = null;
+      let shouldResume = false;
+
+      if (imgRestored && uploadTokenRef.current.image === 0) {
+        const s = imgRestored.session;
+        r2SessionRef.current.image = s;
+        setFolderName(s.folderName);
+        if (s.selectedPlatforms.length > 0) setSelectedPlatforms(s.selectedPlatforms);
+        if (s.targetFormats.length > 0) setTargetFormats(s.targetFormats);
+        setResults(s.results);
+        setBatchTotalFiles(s.files.length);
+        setProcessedCount(s.results.length);
+        setRetriesCount(s.retriesCount || 0);
+        setElapsedSeconds(s.elapsedSeconds || 0);
+
+        if (s.status === 'completed') {
+          setFiles([]);
+          startAutoCleanCountdown('image', imgRestored.remainingSeconds ?? R2_RETENTION_SECONDS);
+          setLogs((prev) => [
+            ...prev,
+            {
+              id: `restore-img-${Date.now()}`,
+              timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
+              level: 'info',
+              message: `Restored completed image batch (${s.results.length} items) — saved in cloud for 1 hour.`,
+            },
+          ]);
+        } else {
+          const detected = metaToDetectedFiles(s.sessionId, s.files);
+          setFiles(detected);
+          if (s.status === 'running') {
+            const doneIds = new Set(s.results.map((r) => r.mediaStorageId).filter(Boolean));
+            const remaining = toBatchInputs(
+              detected.filter((item) => !item.storageId || !doneIds.has(item.storageId))
+            );
+            if (remaining.length > 0) {
+              pendingResumeRef.current.image = remaining;
+              switchModeTo = 'image';
+              shouldResume = true;
+              setLogs((prev) => [
+                ...prev,
+                {
+                  id: `resume-img-${Date.now()}`,
+                  timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
+                  level: 'info',
+                  message: `Resuming image extraction (${s.results.length}/${s.files.length} completed, ${remaining.length} remaining)...`,
+                },
+              ]);
+            }
+          }
+        }
+      }
+
+      if (vidRestored && uploadTokenRef.current.video === 0) {
+        const s = vidRestored.session;
+        r2SessionRef.current.video = s;
+        setVideoFolderName(s.folderName);
+        if (s.selectedPlatforms.length > 0) setVideoSelectedPlatforms(s.selectedPlatforms);
+        if (s.targetFormats.length > 0) {
+          setVideoTargetFormats(s.targetFormats as VideoTargetFormat[]);
+        }
+        setVideoResults(s.results);
+        setVideoBatchTotalFiles(s.files.length);
+        setVideoProcessedCount(s.results.length);
+        setVideoRetriesCount(s.retriesCount || 0);
+        setVideoElapsedSeconds(s.elapsedSeconds || 0);
+
+        if (s.status === 'completed') {
+          setVideoFiles([]);
+          startAutoCleanCountdown('video', vidRestored.remainingSeconds ?? R2_RETENTION_SECONDS);
+          setVideoLogs((prev) => [
+            ...prev,
+            {
+              id: `restore-vid-${Date.now()}`,
+              timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
+              level: 'info',
+              message: `Restored completed video batch (${s.results.length} items) — saved in cloud for 1 hour.`,
+            },
+          ]);
+        } else {
+          const detected = metaToDetectedFiles(s.sessionId, s.files);
+          setVideoFiles(detected);
+          if (s.status === 'running') {
+            const doneIds = new Set(s.results.map((r) => r.mediaStorageId).filter(Boolean));
+            const remaining = toBatchInputs(
+              detected.filter((item) => !item.storageId || !doneIds.has(item.storageId))
+            );
+            if (remaining.length > 0) {
+              pendingResumeRef.current.video = remaining;
+              if (!switchModeTo) switchModeTo = 'video';
+              shouldResume = true;
+              setVideoLogs((prev) => [
+                ...prev,
+                {
+                  id: `resume-vid-${Date.now()}`,
+                  timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
+                  level: 'info',
+                  message: `Resuming video extraction (${s.results.length}/${s.files.length} completed, ${remaining.length} remaining)...`,
+                },
+              ]);
+            }
+          }
+        }
+      }
+
+      if (switchModeTo) {
+        setWorkspaceMode(switchModeTo);
+      } else if (!imgRestored && vidRestored) {
+        setWorkspaceMode('video');
+      }
+      if (shouldResume) {
+        setResumeTick((t) => t + 1);
+      }
+    };
+
+    void restore();
+    return () => {
+      cancelled = true;
+    };
+  }, [startAutoCleanCountdown]);
 
   const handleAddKey = (key: ConnectedKey) => {
     const next = [key, ...connectedKeys];
@@ -566,12 +797,119 @@ function WorkspaceApp() {
     }
   };
 
+  const startImmediateR2Upload = useCallback(
+    (
+      mode: WorkspaceMode,
+      picked: Array<DetectedImageFile | DetectedVideoFile>,
+      name: string
+    ): Array<DetectedImageFile & DetectedVideoFile> => {
+      const prevSession = r2SessionRef.current[mode];
+      uploadTokenRef.current[mode] += 1;
+      const myToken = uploadTokenRef.current[mode];
+      pendingResumeRef.current[mode] = null;
+      cancelAutoClean(mode);
+      void deleteR2PersistedSession(mode, prevSession?.sessionId);
+      void clearModeMediaFromStorage(mode);
+
+      const sessionId = startR2SessionForMode(mode) || createR2TempSessionId(mode);
+      const enriched: Array<DetectedImageFile & DetectedVideoFile> = [];
+      const metaFiles: R2SessionFileMeta[] = [];
+      const uploadItems: Array<{ storageId: string; file: File; index: number }> = [];
+
+      picked.forEach((item, idx) => {
+        const fileName = getDetectedFileName(item);
+        const fileSize = getDetectedFileSize(item);
+        const mimeType = item.file?.type || item.mimeType || 'application/octet-stream';
+        const storageId = makeMediaStorageId(mode, idx, fileName);
+
+        enriched.push({
+          ...item,
+          storageId,
+          name: fileName,
+          size: fileSize,
+          mimeType,
+          uploaded: false,
+        });
+        metaFiles.push({
+          index: idx,
+          storageId,
+          name: fileName,
+          size: fileSize,
+          mimeType,
+          relativePath: item.relativePath || fileName,
+          uploaded: false,
+        });
+        if (item.file) {
+          uploadItems.push({ storageId, file: item.file, index: idx });
+        }
+      });
+
+      const session: R2PersistedSession = {
+        version: 1,
+        sessionId,
+        mode,
+        folderName: name,
+        status: 'idle',
+        selectedPlatforms: mode === 'video' ? videoSelectedPlatforms : selectedPlatforms,
+        targetFormats: mode === 'video' ? videoTargetFormats : targetFormats,
+        files: metaFiles,
+        results: [],
+        retriesCount: 0,
+        elapsedSeconds: 0,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+
+      r2SessionRef.current[mode] = session;
+      lastManifestSyncAtRef.current[mode] = Date.now();
+      void syncSessionManifestToR2(session);
+
+      if (uploadItems.length > 0) {
+        setUploadProgressByMode((prev) => ({
+          ...prev,
+          [mode]: { done: 0, total: uploadItems.length },
+        }));
+
+        void uploadFolderFilesToR2InBackground({
+          sessionId,
+          mode,
+          items: uploadItems,
+          shouldAbort: () => uploadTokenRef.current[mode] !== myToken,
+          onFileUploaded: ({ index, ref, doneCount, totalCount }) => {
+            if (uploadTokenRef.current[mode] !== myToken) return;
+            const activeSess = r2SessionRef.current[mode];
+            if (activeSess && activeSess.files[index]) {
+              activeSess.files[index].uploaded = Boolean(ref);
+              if (ref?.key) activeSess.files[index].r2Key = ref.key;
+            }
+            setUploadProgressByMode((prev) => ({
+              ...prev,
+              [mode]: doneCount >= totalCount ? null : { done: doneCount, total: totalCount },
+            }));
+            if (doneCount % 6 === 0 || doneCount === totalCount) {
+              persistSessionUpdate(mode, undefined, { force: doneCount === totalCount });
+            }
+          },
+        });
+      }
+
+      return enriched;
+    },
+    [
+      cancelAutoClean,
+      persistSessionUpdate,
+      selectedPlatforms,
+      targetFormats,
+      videoSelectedPlatforms,
+      videoTargetFormats,
+    ]
+  );
+
   const handleFilesSelected = (picked: DetectedImageFile[], name: string) => {
-    cancelAutoClean('image');
-    void clearModeMediaFromStorage('image');
-    setFiles(picked);
+    const enriched = startImmediateR2Upload('image', picked, name);
+    setFiles(enriched);
     setFolderName(name);
-    setBatchTotalFiles(picked.length);
+    setBatchTotalFiles(enriched.length);
     setProcessedCount(0);
     setRetriesCount(0);
     setElapsedSeconds(0);
@@ -580,11 +918,10 @@ function WorkspaceApp() {
   };
 
   const handleVideoFilesSelected = (picked: DetectedVideoFile[], name: string) => {
-    cancelAutoClean('video');
-    void clearModeMediaFromStorage('video');
-    setVideoFiles(picked);
+    const enriched = startImmediateR2Upload('video', picked, name);
+    setVideoFiles(enriched);
     setVideoFolderName(name);
-    setVideoBatchTotalFiles(picked.length);
+    setVideoBatchTotalFiles(enriched.length);
     setVideoProcessedCount(0);
     setVideoRetriesCount(0);
     setVideoElapsedSeconds(0);
@@ -593,48 +930,70 @@ function WorkspaceApp() {
   };
 
   const handleTogglePlatform = (id: StockPlatformId) => {
-    setSelectedPlatforms((prev) =>
-      prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]
-    );
+    setSelectedPlatforms((prev) => {
+      const next = prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id];
+      persistSessionUpdate('image', { selectedPlatforms: next }, { force: true });
+      return next;
+    });
   };
 
   const handleToggleVideoPlatform = (id: StockPlatformId) => {
-    setVideoSelectedPlatforms((prev) =>
-      prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]
-    );
+    setVideoSelectedPlatforms((prev) => {
+      const next = prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id];
+      persistSessionUpdate('video', { selectedPlatforms: next }, { force: true });
+      return next;
+    });
   };
 
-  const handleSelectAllPlatforms = () => setSelectedPlatforms(ALL_PLATFORMS);
-  const handleSelectAllVideoPlatforms = () => setVideoSelectedPlatforms(ALL_PLATFORMS);
+  const handleSelectAllPlatforms = () => {
+    setSelectedPlatforms(ALL_PLATFORMS);
+    persistSessionUpdate('image', { selectedPlatforms: ALL_PLATFORMS }, { force: true });
+  };
+  const handleSelectAllVideoPlatforms = () => {
+    setVideoSelectedPlatforms(ALL_PLATFORMS);
+    persistSessionUpdate('video', { selectedPlatforms: ALL_PLATFORMS }, { force: true });
+  };
 
   const handleToggleFormat = (fmt: TargetFormat) => {
     setTargetFormats((prev) => {
-      if (prev.includes(fmt)) {
-        return prev.length > 1 ? prev.filter((f) => f !== fmt) : prev;
-      }
-      return [...prev, fmt];
+      const next = prev.includes(fmt)
+        ? prev.length > 1
+          ? prev.filter((f) => f !== fmt)
+          : prev
+        : [...prev, fmt];
+      persistSessionUpdate('image', { targetFormats: next }, { force: true });
+      return next;
     });
   };
 
   const handleSelectAllFormats = () => {
-    setTargetFormats((prev) =>
-      prev.length === ALL_IMAGE_TARGET_FORMATS.length ? ['original'] : ALL_IMAGE_TARGET_FORMATS
-    );
+    setTargetFormats((prev) => {
+      const next: TargetFormat[] =
+        prev.length === ALL_IMAGE_TARGET_FORMATS.length ? ['original'] : ALL_IMAGE_TARGET_FORMATS;
+      persistSessionUpdate('image', { targetFormats: next }, { force: true });
+      return next;
+    });
   };
 
   const handleToggleVideoFormat = (fmt: VideoTargetFormat) => {
     setVideoTargetFormats((prev) => {
-      if (prev.includes(fmt)) {
-        return prev.length > 1 ? prev.filter((f) => f !== fmt) : prev;
-      }
-      return [...prev, fmt];
+      const next = prev.includes(fmt)
+        ? prev.length > 1
+          ? prev.filter((f) => f !== fmt)
+          : prev
+        : [...prev, fmt];
+      persistSessionUpdate('video', { targetFormats: next }, { force: true });
+      return next;
     });
   };
 
   const handleSelectAllVideoFormats = () => {
-    setVideoTargetFormats((prev) =>
-      prev.length === ALL_VIDEO_TARGET_FORMATS.length ? ['original'] : ALL_VIDEO_TARGET_FORMATS
-    );
+    setVideoTargetFormats((prev) => {
+      const next: VideoTargetFormat[] =
+        prev.length === ALL_VIDEO_TARGET_FORMATS.length ? ['original'] : ALL_VIDEO_TARGET_FORMATS;
+      persistSessionUpdate('video', { targetFormats: next }, { force: true });
+      return next;
+    });
   };
 
   const activeModelsCount =
@@ -667,9 +1026,12 @@ function WorkspaceApp() {
     durationSec: number,
     summaryToast: string
   ) => {
-    void cleanupR2SessionForMode(mode);
     showToast(summaryToast);
-    startAutoCleanCountdown(mode);
+    const existingExpiry = r2SessionRef.current[mode]?.expiresAt;
+    const remainingSec = existingExpiry
+      ? Math.max(1, Math.ceil((existingExpiry - Date.now()) / 1000))
+      : R2_RETENTION_SECONDS;
+    startAutoCleanCountdown(mode, remainingSec);
 
     if (user?.uid) {
       const uid = user.uid;
@@ -858,9 +1220,17 @@ function WorkspaceApp() {
       });
     };
     if (mode === 'video') {
-      setVideoResults(updater);
+      setVideoResults((prev) => {
+        const next = updater(prev);
+        persistSessionUpdate('video', { results: next }, { force: true });
+        return next;
+      });
     } else {
-      setResults(updater);
+      setResults((prev) => {
+        const next = updater(prev);
+        persistSessionUpdate('image', { results: next }, { force: true });
+        return next;
+      });
     }
     showToast('Replaced CSV & embedded filenames using AI titles.');
   };
@@ -869,155 +1239,288 @@ function WorkspaceApp() {
     const updater = (prev: ExtractedMetadataItem[]) =>
       prev.map((item) => ({ ...item, customFilename: undefined }));
     if (mode === 'video') {
-      setVideoResults(updater);
+      setVideoResults((prev) => {
+        const next = updater(prev);
+        persistSessionUpdate('video', { results: next }, { force: true });
+        return next;
+      });
     } else {
-      setResults(updater);
+      setResults((prev) => {
+        const next = updater(prev);
+        persistSessionUpdate('image', { results: next }, { force: true });
+        return next;
+      });
     }
     showToast('Restored original filenames.');
   };
 
-  const runBatchForMode = async (
-    mode: WorkspaceMode,
-    targetFiles: File[],
-    appendToExisting: boolean
-  ) => {
-    const isVideo = mode === 'video';
-    const platforms = isVideo ? videoSelectedPlatforms : selectedPlatforms;
-    const formats = isVideo ? videoTargetFormats : targetFormats;
-    const existingResults = isVideo ? videoResults : results;
-    const existingRetries = isVideo ? videoRetriesCount : retriesCount;
+  const runBatchForMode = useCallback(
+    async (
+      mode: WorkspaceMode,
+      targetFiles: BatchInputFile[],
+      appendToExisting: boolean
+    ) => {
+      const isVideo = mode === 'video';
+      const platforms = isVideo ? videoSelectedPlatforms : selectedPlatforms;
+      const formats = isVideo ? videoTargetFormats : targetFormats;
+      const existingResults = isVideo ? videoResults : results;
+      const existingRetries = isVideo ? videoRetriesCount : retriesCount;
 
-    if (
-      targetFiles.length === 0 ||
-      platforms.length === 0 ||
-      formats.length === 0 ||
-      activeModelsCount === 0 ||
-      activeJobMode !== null
-    ) {
+      if (
+        targetFiles.length === 0 ||
+        platforms.length === 0 ||
+        formats.length === 0 ||
+        activeModelsCount === 0 ||
+        activeJobMode !== null
+      ) {
+        return;
+      }
+
+      const primaryBatchFormat: TargetFormat = isVideo
+        ? formats[0] ?? 'original'
+        : formats.find((f) => ['eps', 'ai', 'svg', 'pdf'].includes(f)) ?? formats[0] ?? 'original';
+
+      cancelAutoClean(mode);
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setActiveJobMode(mode);
+      setConnectedKeys((prev) =>
+        prev.map((k) =>
+          k.enabled ? { ...k, status: 'ready', cooldownUntil: 0, lastError: undefined } : k
+        )
+      );
+
+      const setTotal = isVideo ? setVideoBatchTotalFiles : setBatchTotalFiles;
+      const setDone = isVideo ? setVideoProcessedCount : setProcessedCount;
+      const setRetries = isVideo ? setVideoRetriesCount : setRetriesCount;
+      const setElapsed = isVideo ? setVideoElapsedSeconds : setElapsedSeconds;
+      const setModeResults = isVideo ? setVideoResults : setResults;
+      const setModeLogs = isVideo ? setVideoLogs : setLogs;
+      const setModeFailed = isVideo ? setVideoFailedFiles : setFailedFiles;
+
+      const baseProcessed = appendToExisting ? existingResults.length : 0;
+      const baseRetries = appendToExisting ? existingRetries : 0;
+
+      if (!appendToExisting) {
+        setTotal(targetFiles.length);
+        setDone(0);
+        setRetries(0);
+        setElapsed(0);
+        setModeResults([]);
+        setModeLogs([]);
+      }
+      setModeFailed([]);
+
+      if (!r2SessionRef.current[mode]) {
+        const sessionId = startR2SessionForMode(mode) || createR2TempSessionId(mode);
+        r2SessionRef.current[mode] = {
+          version: 1,
+          sessionId,
+          mode,
+          folderName: (isVideo ? videoFolderName : folderName) || 'Batch',
+          status: 'running',
+          selectedPlatforms: platforms,
+          targetFormats: formats,
+          files: targetFiles.map((f, idx) => ({
+            index: idx,
+            storageId:
+              !(f instanceof File) && f.storageId
+                ? f.storageId
+                : makeMediaStorageId(mode, idx, f instanceof File ? f.name : f.name),
+            name: f instanceof File ? f.name : f.name,
+            size: f instanceof File ? f.size : f.size ?? 0,
+            mimeType:
+              f instanceof File ? f.type : f.mimeType || 'application/octet-stream',
+            relativePath: f instanceof File ? f.name : f.name,
+            uploaded: false,
+          })),
+          results: appendToExisting ? existingResults : [],
+          retriesCount: baseRetries,
+          elapsedSeconds: 0,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+      }
+
+      persistSessionUpdate(
+        mode,
+        {
+          status: 'running',
+          selectedPlatforms: platforms,
+          targetFormats: formats,
+          results: appendToExisting ? existingResults : [],
+        },
+        { force: true }
+      );
+
+      let latestRetries = baseRetries;
+      const startMs = performance.now();
+      timerRef.current = window.setInterval(() => {
+        setElapsed((performance.now() - startMs) / 1000);
+      }, 250);
+
+      try {
+        const outcome = await runHighSpeedBatch({
+          files: targetFiles,
+          keys: connectedKeys,
+          useServerGeminiFallback: hasServerGeminiKey && useServerFallback,
+          targetFormat: primaryBatchFormat,
+          mediaType: mode,
+          existingFilenames: appendToExisting
+            ? existingResults.map((r) => r.customFilename || r.originalFilename)
+            : [],
+          signal: controller.signal,
+          callbacks: {
+            onLog: (entry) => {
+              setModeLogs((prev) => [...prev.slice(-149), entry]);
+            },
+            onItemsBatch: (batch) => {
+              setModeResults((prev) => {
+                const updated = [...prev, ...batch];
+                persistSessionUpdate(mode, {
+                  status: 'running',
+                  results: updated,
+                  retriesCount: latestRetries,
+                  elapsedSeconds: (performance.now() - startMs) / 1000,
+                });
+                return updated;
+              });
+            },
+            onProgress: (done, _total, retries) => {
+              latestRetries = baseRetries + retries;
+              setDone(baseProcessed + done);
+              setRetries(latestRetries);
+            },
+            onKeyStatusChange: (keyId, patch) => {
+              setConnectedKeys((prev) =>
+                prev.map((k) => (k.id === keyId ? { ...k, ...patch } : k))
+              );
+            },
+          },
+        });
+
+        setElapsed(outcome.durationSeconds);
+        setModeFailed(outcome.failedFiles);
+
+        const finalResults = appendToExisting
+          ? [...existingResults, ...outcome.results]
+          : outcome.results;
+        setModeResults(finalResults);
+
+        if (outcome.fatalError) {
+          showToast(outcome.fatalError);
+        }
+
+        if (!controller.signal.aborted) {
+          // Ensure every uploaded file has finished storing into R2 for the 1-hour retention window
+          await waitForSessionUploads(mode);
+          const completedAt = Date.now();
+          persistSessionUpdate(
+            mode,
+            {
+              status: 'completed',
+              results: finalResults,
+              retriesCount: baseRetries + outcome.retries,
+              elapsedSeconds: outcome.durationSeconds,
+              completedAt,
+              expiresAt: completedAt + R2_RETENTION_MS,
+            },
+            { force: true }
+          );
+
+          if (outcome.failedFiles.length === 0) {
+            if (isVideo) setVideoFiles([]);
+            else setFiles([]);
+          } else {
+            const remainingSet = new Set(outcome.failedFiles.map((f) => f.storageId || f.file.name));
+            if (isVideo) {
+              setVideoFiles((prev) =>
+                prev.filter((item) => remainingSet.has(item.storageId || getDetectedFileName(item)))
+              );
+            } else {
+              setFiles((prev) =>
+                prev.filter((item) => remainingSet.has(item.storageId || getDetectedFileName(item)))
+              );
+            }
+          }
+
+          if (finalResults.length > 0) {
+            await handleDownloadCsvsForMode(mode, finalResults, outcome.durationSeconds);
+          } else {
+            startAutoCleanCountdown(mode, R2_RETENTION_SECONDS);
+          }
+        } else {
+          persistSessionUpdate(
+            mode,
+            {
+              status: 'idle',
+              results: finalResults,
+            },
+            { force: true }
+          );
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setModeLogs((prev) => [
+          ...prev,
+          {
+            id: `err-${Date.now()}`,
+            timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
+            level: 'error',
+            message: msg,
+          },
+        ]);
+        showToast(msg);
+      } finally {
+        if (timerRef.current) {
+          clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        setActiveJobMode(null);
+        abortRef.current = null;
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      activeJobMode,
+      activeModelsCount,
+      cancelAutoClean,
+      connectedKeys,
+      elapsedSeconds,
+      folderName,
+      hasServerGeminiKey,
+      persistSessionUpdate,
+      results,
+      retriesCount,
+      selectedPlatforms,
+      showToast,
+      startAutoCleanCountdown,
+      targetFormats,
+      useServerFallback,
+      videoElapsedSeconds,
+      videoFolderName,
+      videoResults,
+      videoRetriesCount,
+      videoSelectedPlatforms,
+      videoTargetFormats,
+    ]
+  );
+
+  // Auto-resume interrupted cloud extraction right after page refresh once models/keys are hydrated
+  useEffect(() => {
+    if (activeModelsCount <= 0 || activeJobMode !== null) return;
+    if (pendingResumeRef.current.image && pendingResumeRef.current.image.length > 0) {
+      const queued = pendingResumeRef.current.image;
+      pendingResumeRef.current.image = null;
+      void runBatchForMode('image', queued, true);
       return;
     }
-
-    const primaryBatchFormat: TargetFormat = isVideo
-      ? formats[0] ?? 'original'
-      : formats.find((f) => ['eps', 'ai', 'svg', 'pdf'].includes(f)) ?? formats[0] ?? 'original';
-
-    cancelAutoClean(mode);
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setActiveJobMode(mode);
-    setConnectedKeys((prev) =>
-      prev.map((k) =>
-        k.enabled ? { ...k, status: 'ready', cooldownUntil: 0, lastError: undefined } : k
-      )
-    );
-
-    const setTotal = isVideo ? setVideoBatchTotalFiles : setBatchTotalFiles;
-    const setDone = isVideo ? setVideoProcessedCount : setProcessedCount;
-    const setRetries = isVideo ? setVideoRetriesCount : setRetriesCount;
-    const setElapsed = isVideo ? setVideoElapsedSeconds : setElapsedSeconds;
-    const setModeResults = isVideo ? setVideoResults : setResults;
-    const setModeLogs = isVideo ? setVideoLogs : setLogs;
-    const setModeFailed = isVideo ? setVideoFailedFiles : setFailedFiles;
-
-    const baseProcessed = appendToExisting ? existingResults.length : 0;
-    const baseRetries = appendToExisting ? existingRetries : 0;
-    if (!appendToExisting) {
-      await clearModeMediaFromStorage(mode);
-      startR2SessionForMode(mode);
-      setTotal(targetFiles.length);
-      setDone(0);
-      setRetries(0);
-      setElapsed(0);
-      setModeResults([]);
-      setModeLogs([]);
+    if (pendingResumeRef.current.video && pendingResumeRef.current.video.length > 0) {
+      const queued = pendingResumeRef.current.video;
+      pendingResumeRef.current.video = null;
+      void runBatchForMode('video', queued, true);
     }
-    setModeFailed([]);
-
-    const startMs = performance.now();
-    timerRef.current = window.setInterval(() => {
-      setElapsed((performance.now() - startMs) / 1000);
-    }, 250);
-
-    try {
-      const outcome = await runHighSpeedBatch({
-        files: targetFiles,
-        keys: connectedKeys,
-        useServerGeminiFallback: hasServerGeminiKey && useServerFallback,
-        targetFormat: primaryBatchFormat,
-        mediaType: mode,
-        existingFilenames: appendToExisting
-          ? existingResults.map((r) => r.customFilename || r.originalFilename)
-          : [],
-        signal: controller.signal,
-        callbacks: {
-          onLog: (entry) => {
-            setModeLogs((prev) => [...prev.slice(-149), entry]);
-          },
-          onItemsBatch: (batch) => {
-            setModeResults((prev) => [...prev, ...batch]);
-          },
-          onProgress: (done, _total, retries) => {
-            setDone(baseProcessed + done);
-            setRetries(baseRetries + retries);
-          },
-          onKeyStatusChange: (keyId, patch) => {
-            setConnectedKeys((prev) =>
-              prev.map((k) => (k.id === keyId ? { ...k, ...patch } : k))
-            );
-          },
-        },
-      });
-
-      setElapsed(outcome.durationSeconds);
-      setModeFailed(outcome.failedFiles);
-
-      const finalResults = appendToExisting
-        ? [...existingResults, ...outcome.results]
-        : outcome.results;
-      setModeResults(finalResults);
-
-      if (outcome.fatalError) {
-        showToast(outcome.fatalError);
-      }
-
-      if (!controller.signal.aborted && finalResults.length > 0) {
-        await handleDownloadCsvsForMode(mode, finalResults, outcome.durationSeconds);
-      }
-
-      if (!controller.signal.aborted) {
-        if (outcome.failedFiles.length === 0) {
-          if (isVideo) setVideoFiles([]);
-          else setFiles([]);
-        } else {
-          const remainingSet = new Set(outcome.failedFiles.map((f) => f.file));
-          if (isVideo) {
-            setVideoFiles((prev) => prev.filter((item) => remainingSet.has(item.file)));
-          } else {
-            setFiles((prev) => prev.filter((item) => remainingSet.has(item.file)));
-          }
-        }
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setModeLogs((prev) => [
-        ...prev,
-        {
-          id: `err-${Date.now()}`,
-          timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
-          level: 'error',
-          message: msg,
-        },
-      ]);
-      showToast(msg);
-    } finally {
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
-      setActiveJobMode(null);
-      abortRef.current = null;
-    }
-  };
+  }, [activeModelsCount, activeJobMode, resumeTick, runBatchForMode]);
 
   const handleStopBatch = () => {
     const runningMode = activeJobMode;
@@ -1027,6 +1530,10 @@ function WorkspaceApp() {
       timerRef.current = null;
     }
     setActiveJobMode(null);
+    if (runningMode) {
+      pendingResumeRef.current[runningMode] = null;
+      persistSessionUpdate(runningMode, { status: 'idle' }, { force: true });
+    }
     const stopEntry: LogEntry = {
       id: `stop-${Date.now()}`,
       timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
@@ -1264,23 +1771,15 @@ function WorkspaceApp() {
             targetFormats={targetFormats}
             isProcessing={activeJobMode === 'image'}
             canStart={canStartImage}
+            uploadProgress={uploadProgressByMode.image}
             onRequireAuth={() => void handleDirectGoogleLogin()}
             onFilesSelected={handleFilesSelected}
-            onClearFiles={() => {
-              setFiles([]);
-              setFolderName('');
-            }}
+            onClearFiles={() => clearExportSessionData('image')}
             onTogglePlatform={handleTogglePlatform}
             onSelectAllPlatforms={handleSelectAllPlatforms}
             onToggleFormat={handleToggleFormat}
             onSelectAllFormats={handleSelectAllFormats}
-            onStartBatch={() =>
-              void runBatchForMode(
-                'image',
-                files.map((f) => f.file),
-                false
-              )
-            }
+            onStartBatch={() => void runBatchForMode('image', toBatchInputs(files), false)}
             onStopBatch={handleStopBatch}
           />
         ) : (
@@ -1292,22 +1791,16 @@ function WorkspaceApp() {
             targetFormats={videoTargetFormats}
             isProcessing={activeJobMode === 'video'}
             canStart={canStartVideo}
+            uploadProgress={uploadProgressByMode.video}
             onRequireAuth={() => void handleDirectGoogleLogin()}
             onFilesSelected={handleVideoFilesSelected}
-            onClearFiles={() => {
-              setVideoFiles([]);
-              setVideoFolderName('');
-            }}
+            onClearFiles={() => clearExportSessionData('video')}
             onTogglePlatform={handleToggleVideoPlatform}
             onSelectAllPlatforms={handleSelectAllVideoPlatforms}
             onToggleFormat={handleToggleVideoFormat}
             onSelectAllFormats={handleSelectAllVideoFormats}
             onStartBatch={() =>
-              void runBatchForMode(
-                'video',
-                videoFiles.map((f) => f.file),
-                false
-              )
+              void runBatchForMode('video', toBatchInputs(videoFiles), false)
             }
             onStopBatch={handleStopBatch}
           />
@@ -1332,20 +1825,48 @@ function WorkspaceApp() {
           recentBatches={recentBatches}
           onRenameAllFromTitles={() => handleRenameAllFromTitles(workspaceMode)}
           onResetFilenamesToOriginal={() => handleResetFilenamesToOriginal(workspaceMode)}
-          onResetToOriginalFormat={() =>
-            isVideoView ? setVideoTargetFormats(['original']) : setTargetFormats(['original'])
-          }
+          onResetToOriginalFormat={() => {
+            if (isVideoView) {
+              setVideoTargetFormats(['original']);
+              persistSessionUpdate('video', { targetFormats: ['original'] }, { force: true });
+            } else {
+              setTargetFormats(['original']);
+              persistSessionUpdate('image', { targetFormats: ['original'] }, { force: true });
+            }
+          }}
           onUpdateItemFilename={(id, newFilename) => {
             const updater = (prev: ExtractedMetadataItem[]) =>
               prev.map((r) => (r.id === id ? { ...r, customFilename: newFilename } : r));
-            if (isVideoView) setVideoResults(updater);
-            else setResults(updater);
+            if (isVideoView) {
+              setVideoResults((prev) => {
+                const next = updater(prev);
+                persistSessionUpdate('video', { results: next });
+                return next;
+              });
+            } else {
+              setResults((prev) => {
+                const next = updater(prev);
+                persistSessionUpdate('image', { results: next });
+                return next;
+              });
+            }
           }}
           onUpdateItemTitle={(id, newTitle) => {
             const updater = (prev: ExtractedMetadataItem[]) =>
               prev.map((r) => (r.id === id ? { ...r, title: newTitle } : r));
-            if (isVideoView) setVideoResults(updater);
-            else setResults(updater);
+            if (isVideoView) {
+              setVideoResults((prev) => {
+                const next = updater(prev);
+                persistSessionUpdate('video', { results: next });
+                return next;
+              });
+            } else {
+              setResults((prev) => {
+                const next = updater(prev);
+                persistSessionUpdate('image', { results: next });
+                return next;
+              });
+            }
           }}
           onRemoveResultItem={(id) => {
             const targetList = isVideoView ? videoResults : results;
@@ -1354,22 +1875,39 @@ function WorkspaceApp() {
               void deleteMediaFilesFromStorage([targetItem.mediaStorageId]);
             }
             const updater = (prev: ExtractedMetadataItem[]) => prev.filter((r) => r.id !== id);
-            if (isVideoView) setVideoResults(updater);
-            else setResults(updater);
+            if (isVideoView) {
+              setVideoResults((prev) => {
+                const next = updater(prev);
+                persistSessionUpdate('video', { results: next }, { force: true });
+                return next;
+              });
+            } else {
+              setResults((prev) => {
+                const next = updater(prev);
+                persistSessionUpdate('image', { results: next }, { force: true });
+                return next;
+              });
+            }
           }}
           onDownloadCsvs={() => void handleDownloadCsvsForMode(workspaceMode)}
           onSaveToFolder={() => void handleSaveToDiskFolderForMode(workspaceMode)}
           onRetryFailed={() =>
             void runBatchForMode(
               workspaceMode,
-              activeFailed.map((f) => f.file),
+              activeFailed.map((f) => ({
+                file: f.file.size > 0 ? f.file : undefined,
+                storageId: f.storageId,
+                name: f.file.name,
+                size: f.file.size,
+                mimeType: f.file.type,
+              })),
               true
             )
           }
           onClearSessionNow={() =>
             clearExportSessionData(
               workspaceMode,
-              `Exported ${isVideoView ? 'videos' : 'images'} & browser storage cleared.`
+              `Deleted saved ${isVideoView ? 'videos' : 'images'} and cloud session.`
             )
           }
           onDeleteBatch={handleDeleteBatch}

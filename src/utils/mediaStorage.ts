@@ -7,15 +7,9 @@ import {
   type R2StoredObjectRef,
 } from './r2TempStorage';
 
-// Hybrid storage for uploaded image & video Files:
-// 1. In-session zero-RAM disk File pointer registry (handles 10,000+ files without copying bytes into RAM)
-// 2. Optional Cloudflare R2 temporary session folder (for large 4K files/batches; auto-deleted after export finishes)
-// 3. IndexedDB fallback for small/medium files (<= 40 MB) when R2 is not enabled
-
-const DB_NAME = 'fizain_media_store_v1';
-const DB_VERSION = 1;
-const STORE_NAME = 'media_files';
-const MAX_IDB_FILE_BYTES = 40 * 1024 * 1024; // 40 MB cap per file in IndexedDB to prevent browser quota crashes
+// Cloud-first R2 storage with lightweight in-session File pointer cache.
+// Never stores file blobs in browser IndexedDB/localStorage so multi-GB folders work smoothly
+// and persist cleanly in Cloudflare R2 across page refreshes.
 
 export type StoredMediaMode = 'image' | 'video';
 
@@ -29,46 +23,16 @@ interface StoredMediaRecord {
 
 const sessionFileRegistry = new Map<string, StoredMediaRecord>();
 const r2ObjectRegistry = new Map<string, R2StoredObjectRef>();
+const inFlightUploadsById = new Map<string, Promise<R2StoredObjectRef | null>>();
+const pendingModeUploadPromises: Record<StoredMediaMode, Promise<void>> = {
+  image: Promise.resolve(),
+  video: Promise.resolve(),
+};
+
 const activeR2Sessions: Record<StoredMediaMode, string> = {
   image: '',
   video: '',
 };
-
-let dbPromise: Promise<IDBDatabase | null> | null = null;
-
-function openMediaDb(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === 'undefined') {
-    return Promise.resolve(null);
-  }
-  if (dbPromise) return dbPromise;
-
-  dbPromise = new Promise<IDBDatabase | null>((resolve) => {
-    try {
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-          store.createIndex('mode', 'mode', { unique: false });
-        }
-      };
-      req.onsuccess = () => {
-        const db = req.result;
-        db.onversionchange = () => {
-          db.close();
-          dbPromise = null;
-        };
-        resolve(db);
-      };
-      req.onerror = () => resolve(null);
-      req.onblocked = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-
-  return dbPromise;
-}
 
 export function makeMediaStorageId(mode: StoredMediaMode, index: number, filename: string): string {
   const random = Math.random().toString(36).slice(2, 8);
@@ -86,8 +50,34 @@ export function startR2SessionForMode(mode: StoredMediaMode): string | null {
   return sessionId;
 }
 
+export function setActiveR2SessionForMode(mode: StoredMediaMode, sessionId: string): void {
+  activeR2Sessions[mode] = sessionId;
+}
+
 export function getActiveR2SessionForMode(mode: StoredMediaMode): string {
   return activeR2Sessions[mode];
+}
+
+export function hydrateR2ObjectRef(id: string, ref: R2StoredObjectRef): void {
+  r2ObjectRegistry.set(id, ref);
+}
+
+export function getR2ObjectRef(id: string): R2StoredObjectRef | undefined {
+  return r2ObjectRegistry.get(id);
+}
+
+export function registerSessionFilePointer(id: string, mode: StoredMediaMode, file: File): void {
+  sessionFileRegistry.set(id, {
+    id,
+    mode,
+    file,
+    size: file.size,
+    updatedAt: Date.now(),
+  });
+}
+
+export async function waitForSessionUploads(mode: StoredMediaMode): Promise<void> {
+  await pendingModeUploadPromises[mode].catch(() => undefined);
 }
 
 export async function cleanupR2SessionForMode(
@@ -113,91 +103,145 @@ export async function saveMediaFileToStorage(
   id: string,
   mode: StoredMediaMode,
   file: File
-): Promise<{ savedToR2: boolean; r2Error?: string }> {
-  const record: StoredMediaRecord = {
-    id,
-    mode,
-    file,
-    size: file.size,
-    updatedAt: Date.now(),
-  };
+): Promise<{ savedToR2: boolean; ref?: R2StoredObjectRef; r2Error?: string }> {
+  registerSessionFilePointer(id, mode, file);
 
-  // Always retain the lightweight disk File pointer in memory for 100% zero-skip retrieval during export
-  sessionFileRegistry.set(id, record);
+  const existingRef = r2ObjectRegistry.get(id);
+  if (existingRef) {
+    return { savedToR2: true, ref: existingRef };
+  }
 
-  let savedToR2 = false;
-  let r2Error: string | undefined;
+  if (!isR2TempStorageActive()) {
+    return { savedToR2: false };
+  }
 
-  if (isR2TempStorageActive()) {
-    let sessionId = activeR2Sessions[mode];
-    if (!sessionId) {
-      sessionId = createR2TempSessionId(mode);
-      activeR2Sessions[mode] = sessionId;
-    }
+  const inFlight = inFlightUploadsById.get(id);
+  if (inFlight) {
     try {
-      const ref = await uploadFileToR2TempSession(sessionId, id, file);
+      const ref = await inFlight;
+      return ref ? { savedToR2: true, ref } : { savedToR2: false };
+    } catch (err: unknown) {
+      return {
+        savedToR2: false,
+        r2Error: err instanceof Error ? err.message : 'R2 upload error',
+      };
+    }
+  }
+
+  let sessionId = activeR2Sessions[mode];
+  if (!sessionId) {
+    sessionId = createR2TempSessionId(mode);
+    activeR2Sessions[mode] = sessionId;
+  }
+
+  const uploadPromise = uploadFileToR2TempSession(sessionId, id, file)
+    .then((ref) => {
       if (ref) {
         r2ObjectRegistry.set(id, ref);
-        savedToR2 = true;
       }
-    } catch (err: unknown) {
-      r2Error = err instanceof Error ? err.message : 'R2 upload error';
+      return ref;
+    })
+    .finally(() => {
+      inFlightUploadsById.delete(id);
+    });
+
+  inFlightUploadsById.set(id, uploadPromise);
+
+  try {
+    const ref = await uploadPromise;
+    return ref ? { savedToR2: true, ref } : { savedToR2: false };
+  } catch (err: unknown) {
+    return {
+      savedToR2: false,
+      r2Error: err instanceof Error ? err.message : 'R2 upload error',
+    };
+  }
+}
+
+export function uploadFolderFilesToR2InBackground(params: {
+  sessionId: string;
+  mode: StoredMediaMode;
+  items: Array<{ storageId: string; file: File; index: number }>;
+  concurrency?: number;
+  shouldAbort?: () => boolean;
+  onFileUploaded?: (info: {
+    index: number;
+    storageId: string;
+    ref: R2StoredObjectRef | null;
+    doneCount: number;
+    totalCount: number;
+  }) => void;
+}): Promise<void> {
+  const {
+    sessionId,
+    mode,
+    items,
+    concurrency = mode === 'video' ? 3 : 5,
+    shouldAbort,
+    onFileUploaded,
+  } = params;
+
+  activeR2Sessions[mode] = sessionId;
+  for (const item of items) {
+    registerSessionFilePointer(item.storageId, mode, item.file);
+  }
+
+  let cursor = 0;
+  let doneCount = 0;
+
+  const runner = async () => {
+    const worker = async () => {
+      while (!shouldAbort?.()) {
+        const idx = cursor++;
+        if (idx >= items.length) break;
+        const item = items[idx];
+
+        let ref: R2StoredObjectRef | null = r2ObjectRegistry.get(item.storageId) ?? null;
+        if (!ref) {
+          const res = await saveMediaFileToStorage(item.storageId, mode, item.file);
+          ref = res.ref ?? null;
+        }
+        doneCount += 1;
+        onFileUploaded?.({
+          index: item.index,
+          storageId: item.storageId,
+          ref,
+          doneCount,
+          totalCount: items.length,
+        });
+      }
+    };
+
+    if (items.length > 0) {
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, items.length) }, () => worker())
+      );
     }
-  }
+  };
 
-  // Skip writing huge files or R2-backed files to IndexedDB to avoid browser storage eviction
-  if (savedToR2 || file.size > MAX_IDB_FILE_BYTES) {
-    return { savedToR2, r2Error };
-  }
-
-  const db = await openMediaDb();
-  if (!db) {
-    return { savedToR2, r2Error };
-  }
-
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      store.put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
-
-  return { savedToR2, r2Error };
+  const tracked = runner();
+  pendingModeUploadPromises[mode] = tracked;
+  return tracked;
 }
 
 export async function getMediaFileFromStorage(id: string): Promise<File | null> {
   const inSession = sessionFileRegistry.get(id);
   if (inSession) return inSession.file;
 
-  const db = await openMediaDb();
-  if (db) {
-    const idbFile = await new Promise<File | null>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readonly');
-        const store = tx.objectStore(STORE_NAME);
-        const req = store.get(id);
-        req.onsuccess = () => {
-          const rec = req.result as StoredMediaRecord | undefined;
-          resolve(rec?.file ?? null);
-        };
-        req.onerror = () => resolve(null);
-      } catch {
-        resolve(null);
-      }
-    });
-    if (idbFile) return idbFile;
-  }
-
   const r2Ref = r2ObjectRegistry.get(id);
   if (r2Ref) {
     try {
-      return await downloadFileFromR2TempSession(r2Ref);
+      const downloaded = await downloadFileFromR2TempSession(r2Ref);
+      if (downloaded) {
+        sessionFileRegistry.set(id, {
+          id,
+          mode: r2Ref.key.includes('video:') ? 'video' : 'image',
+          file: downloaded,
+          size: downloaded.size,
+          updatedAt: Date.now(),
+        });
+      }
+      return downloaded;
     } catch {
       return null;
     }
@@ -212,23 +256,6 @@ export async function deleteMediaFilesFromStorage(ids: string[]): Promise<void> 
     sessionFileRegistry.delete(id);
     r2ObjectRegistry.delete(id);
   }
-
-  const db = await openMediaDb();
-  if (!db) return;
-
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      for (const id of ids) {
-        store.delete(id);
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
 }
 
 export async function clearModeMediaFromStorage(
@@ -239,29 +266,5 @@ export async function clearModeMediaFromStorage(
   }
 
   const { deletedFiles } = await cleanupR2SessionForMode(mode);
-
-  const db = await openMediaDb();
-  if (!db) return { r2DeletedFiles: deletedFiles };
-
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const index = store.index('mode');
-      const req = index.openCursor(IDBKeyRange.only(mode));
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (cursor) {
-          cursor.delete();
-          cursor.continue();
-        }
-      };
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
-
   return { r2DeletedFiles: deletedFiles };
 }

@@ -145,17 +145,17 @@ export async function testR2WorkerConnection(
   }
 }
 
-export async function uploadFileToR2TempSession(
+async function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function uploadFileToR2Once(
+  cfg: R2StorageConfig,
   sessionId: string,
-  storageId: string,
-  file: File
-): Promise<R2StoredObjectRef | null> {
-  const cfg = loadR2StorageConfig();
-  if (!cfg.enabled || !cfg.workerUrl) return null;
-
-  const safeId = storageId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-100);
-  const mimeType = file.type || 'application/octet-stream';
-
+  safeId: string,
+  file: File,
+  mimeType: string
+): Promise<R2StoredObjectRef> {
   if (file.size <= MULTIPART_THRESHOLD_BYTES) {
     const res = await fetch(
       `${cfg.workerUrl}/upload?session=${encodeURIComponent(sessionId)}&id=${encodeURIComponent(safeId)}`,
@@ -236,6 +236,78 @@ export async function uploadFileToR2TempSession(
     filename: file.name,
     mimeType,
   };
+}
+
+export async function uploadFileToR2TempSession(
+  sessionId: string,
+  storageId: string,
+  file: File
+): Promise<R2StoredObjectRef | null> {
+  const cfg = loadR2StorageConfig();
+  if (!cfg.enabled || !cfg.workerUrl) return null;
+
+  const safeId = storageId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-100);
+  const mimeType = file.type || 'application/octet-stream';
+
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      return await uploadFileToR2Once(cfg, sessionId, safeId, file, mimeType);
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 3) {
+        await sleepMs(450 * attempt);
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('R2 upload failed');
+}
+
+export async function uploadJsonToR2TempSession(
+  sessionId: string,
+  docId: string,
+  data: unknown,
+  useKeepalive = false
+): Promise<boolean> {
+  const cfg = loadR2StorageConfig();
+  if (!cfg.enabled || !cfg.workerUrl || !sessionId) return false;
+
+  try {
+    const body = JSON.stringify(data);
+    const canKeepalive = useKeepalive && body.length < 58_000;
+    const res = await fetch(
+      `${cfg.workerUrl}/upload?session=${encodeURIComponent(sessionId)}&id=${encodeURIComponent(docId)}`,
+      {
+        method: 'PUT',
+        keepalive: canKeepalive,
+        headers: buildHeaders(cfg, { 'Content-Type': 'application/json' }),
+        body,
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchJsonFromR2TempSession<T>(
+  sessionId: string,
+  docId: string
+): Promise<T | null> {
+  const cfg = loadR2StorageConfig();
+  if (!cfg.workerUrl || !sessionId) return null;
+
+  try {
+    const key = `temp/${sessionId}/${docId}`;
+    const res = await fetch(`${cfg.workerUrl}/file?key=${encodeURIComponent(key)}`, {
+      method: 'GET',
+      headers: buildHeaders(cfg),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
 }
 
 export async function downloadFileFromR2TempSession(ref: R2StoredObjectRef): Promise<File | null> {

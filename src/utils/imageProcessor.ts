@@ -23,8 +23,22 @@ export function isBrowserPreviewableImage(filename: string): boolean {
 }
 
 export interface DetectedImageFile {
-  file: File;
+  file?: File;
   relativePath: string;
+  storageId?: string;
+  name?: string;
+  size?: number;
+  mimeType?: string;
+  r2Key?: string;
+  uploaded?: boolean;
+}
+
+export function getDetectedFileName(item: DetectedImageFile): string {
+  return item.file?.name || item.name || item.relativePath.split('/').pop() || 'file';
+}
+
+export function getDetectedFileSize(item: DetectedImageFile): number {
+  return item.file?.size ?? item.size ?? 0;
 }
 
 export function isSupportedImageFile(file: File): boolean {
