@@ -742,6 +742,9 @@ function WorkspaceApp() {
     };
   }, []);
 
+  const userUidRef = useRef<string | undefined>(user?.uid);
+  userUidRef.current = user?.uid;
+
   // Restore cloud R2 sessions across browser refresh without relying on browser storage
   useEffect(() => {
     let cancelled = false;
@@ -757,34 +760,42 @@ function WorkspaceApp() {
 
       if (imgRestored && uploadTokenRef.current.image === 0) {
         const s = imgRestored.session;
-        r2SessionRef.current.image = s;
-        setFolderName(s.folderName);
-        if (s.selectedPlatforms.length > 0) setSelectedPlatforms(s.selectedPlatforms);
-        if (s.targetFormats.length > 0) setTargetFormats(s.targetFormats);
-        setResults(s.results);
-        setSavedZips(s.savedZips ?? []);
-        setBatchTotalFiles(s.files.length || s.results.length);
-        setProcessedCount(s.results.length);
-        setRetriesCount(s.retriesCount || 0);
-        setElapsedSeconds(s.elapsedSeconds || 0);
-
         if (s.status === 'completed') {
-          setFiles([]);
-          startAutoCleanCountdown('image', imgRestored.remainingSeconds ?? R2_RETENTION_SECONDS);
-          const zipCount = s.savedZips?.length ?? 0;
-          setLogs((prev) => [
-            ...prev,
-            {
-              id: `restore-img-${Date.now()}`,
-              timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
-              level: 'info',
-              message:
-                zipCount > 0
-                  ? `Restored saved ZIP (${zipCount} archive${zipCount > 1 ? 's' : ''}) — available for 1 hour.`
-                  : `Restored completed image batch (${s.results.length} items) — saved in cloud for 1 hour.`,
-            },
-          ]);
+          if (s.savedZips && s.savedZips.length > 0) {
+            const migratedEntry: SavedGeneratedExport = {
+              id: `export_${s.sessionId}`,
+              exportSessionId: s.sessionId,
+              mode: 'image',
+              folderName: s.folderName || 'Batch',
+              itemCount: s.results.length,
+              platforms: s.selectedPlatforms.length > 0 ? s.selectedPlatforms : ['adobe_stock'],
+              targetFormats: s.targetFormats.length > 0 ? s.targetFormats : ['original'],
+              zips: s.savedZips,
+              totalSize: s.savedZips.reduce((sum, z) => sum + (z.size || 0), 0),
+              csvCount: s.selectedPlatforms.length * Math.max(1, s.targetFormats.length),
+              durationSeconds: s.elapsedSeconds || 0,
+              createdAt: s.completedAt || s.createdAt || Date.now(),
+              expiresAt: s.expiresAt || Date.now() + R2_RETENTION_MS,
+            };
+            void saveGeneratedExportToR2Index(migratedEntry, s.results, userUidRef.current).then(
+              (list) => {
+                setSavedExports(list);
+              }
+            );
+          }
+          resetModeWorkspaceUI('image');
         } else {
+          r2SessionRef.current.image = s;
+          setFolderName(s.folderName);
+          if (s.selectedPlatforms.length > 0) setSelectedPlatforms(s.selectedPlatforms);
+          if (s.targetFormats.length > 0) setTargetFormats(s.targetFormats);
+          setResults(s.results);
+          setSavedZips(s.savedZips ?? []);
+          setBatchTotalFiles(s.files.length || s.results.length);
+          setProcessedCount(s.results.length);
+          setRetriesCount(s.retriesCount || 0);
+          setElapsedSeconds(s.elapsedSeconds || 0);
+
           const detected = metaToDetectedFiles(s.sessionId, s.files);
           setFiles(detected);
           if (s.status === 'running') {
@@ -812,36 +823,44 @@ function WorkspaceApp() {
 
       if (vidRestored && uploadTokenRef.current.video === 0) {
         const s = vidRestored.session;
-        r2SessionRef.current.video = s;
-        setVideoFolderName(s.folderName);
-        if (s.selectedPlatforms.length > 0) setVideoSelectedPlatforms(s.selectedPlatforms);
-        if (s.targetFormats.length > 0) {
-          setVideoTargetFormats(s.targetFormats as VideoTargetFormat[]);
-        }
-        setVideoResults(s.results);
-        setVideoSavedZips(s.savedZips ?? []);
-        setVideoBatchTotalFiles(s.files.length || s.results.length);
-        setVideoProcessedCount(s.results.length);
-        setVideoRetriesCount(s.retriesCount || 0);
-        setVideoElapsedSeconds(s.elapsedSeconds || 0);
-
         if (s.status === 'completed') {
-          setVideoFiles([]);
-          startAutoCleanCountdown('video', vidRestored.remainingSeconds ?? R2_RETENTION_SECONDS);
-          const zipCount = s.savedZips?.length ?? 0;
-          setVideoLogs((prev) => [
-            ...prev,
-            {
-              id: `restore-vid-${Date.now()}`,
-              timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
-              level: 'info',
-              message:
-                zipCount > 0
-                  ? `Restored saved video ZIP (${zipCount} archive${zipCount > 1 ? 's' : ''}) — available for 1 hour.`
-                  : `Restored completed video batch (${s.results.length} items) — saved in cloud for 1 hour.`,
-            },
-          ]);
+          if (s.savedZips && s.savedZips.length > 0) {
+            const migratedEntry: SavedGeneratedExport = {
+              id: `export_${s.sessionId}`,
+              exportSessionId: s.sessionId,
+              mode: 'video',
+              folderName: s.folderName || 'Batch',
+              itemCount: s.results.length,
+              platforms: s.selectedPlatforms.length > 0 ? s.selectedPlatforms : ['adobe_stock'],
+              targetFormats: s.targetFormats.length > 0 ? s.targetFormats : ['original'],
+              zips: s.savedZips,
+              totalSize: s.savedZips.reduce((sum, z) => sum + (z.size || 0), 0),
+              csvCount: s.selectedPlatforms.length * Math.max(1, s.targetFormats.length),
+              durationSeconds: s.elapsedSeconds || 0,
+              createdAt: s.completedAt || s.createdAt || Date.now(),
+              expiresAt: s.expiresAt || Date.now() + R2_RETENTION_MS,
+            };
+            void saveGeneratedExportToR2Index(migratedEntry, s.results, userUidRef.current).then(
+              (list) => {
+                setSavedExports(list);
+              }
+            );
+          }
+          resetModeWorkspaceUI('video');
         } else {
+          r2SessionRef.current.video = s;
+          setVideoFolderName(s.folderName);
+          if (s.selectedPlatforms.length > 0) setVideoSelectedPlatforms(s.selectedPlatforms);
+          if (s.targetFormats.length > 0) {
+            setVideoTargetFormats(s.targetFormats as VideoTargetFormat[]);
+          }
+          setVideoResults(s.results);
+          setVideoSavedZips(s.savedZips ?? []);
+          setVideoBatchTotalFiles(s.files.length || s.results.length);
+          setVideoProcessedCount(s.results.length);
+          setVideoRetriesCount(s.retriesCount || 0);
+          setVideoElapsedSeconds(s.elapsedSeconds || 0);
+
           const detected = metaToDetectedFiles(s.sessionId, s.files);
           setVideoFiles(detected);
           if (s.status === 'running') {
@@ -869,7 +888,7 @@ function WorkspaceApp() {
 
       if (switchModeTo) {
         setWorkspaceMode(switchModeTo);
-      } else if (!imgRestored && vidRestored) {
+      } else if (!imgRestored && vidRestored && vidRestored.session.status !== 'completed') {
         setWorkspaceMode('video');
       }
       if (shouldResume) {
@@ -881,7 +900,7 @@ function WorkspaceApp() {
     return () => {
       cancelled = true;
     };
-  }, [startAutoCleanCountdown]);
+  }, [resetModeWorkspaceUI]);
 
   const handleAddKey = (key: ConnectedKey) => {
     const next = [key, ...connectedKeys];
@@ -1412,12 +1431,12 @@ function WorkspaceApp() {
         );
         setSavedExports(updatedSaved);
         setNowMs(Date.now());
+        resetModeWorkspaceUI(mode);
 
-        await purgeRawUploadedFilesAfterExport(
+        void purgeRawUploadedFilesAfterExport(
           mode,
           rawSessionId && rawSessionId !== exportSessionId ? rawSessionId : undefined
-        );
-        resetModeWorkspaceUI(mode);
+        ).catch(() => {});
       } else if (options?.keepRawOnFailed) {
         const pausedAt = Date.now();
         persistSessionUpdate(
@@ -1430,6 +1449,8 @@ function WorkspaceApp() {
           },
           { force: true }
         );
+      } else {
+        resetModeWorkspaceUI(mode);
       }
 
       const embeddedNote =
@@ -1782,6 +1803,10 @@ function WorkspaceApp() {
           },
         });
 
+        if (timerRef.current) {
+          clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
         setElapsed(outcome.durationSeconds);
         setModeFailed(outcome.failedFiles);
 
