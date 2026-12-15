@@ -15,6 +15,7 @@ export const R2_RETENTION_MS = 60 * 60 * 1000; // 1 hour retention after process
 export const R2_RETENTION_SECONDS = 60 * 60; // 3600 seconds
 const MANIFEST_DOC_ID = '__manifest.json';
 const SESSION_POINTER_PREFIX = 'fizain_r2_session_ptr_v1_';
+const SESSION_MIRROR_PREFIX = 'fizain_r2_session_meta_v1_';
 
 export interface R2SessionFileMeta {
   index: number;
@@ -102,9 +103,37 @@ export function loadSessionPointer(mode: StoredMediaMode): SessionPointer | null
   }
 }
 
+function getMirrorKey(mode: StoredMediaMode): string {
+  return `${SESSION_MIRROR_PREFIX}${mode}`;
+}
+
+function saveSessionMirror(session: R2PersistedSession): void {
+  try {
+    const serialized = JSON.stringify(session);
+    // Keep mirror safely under ~3.5 MB so localStorage quota isn't exceeded on huge batches
+    if (serialized.length <= 3_500_000) {
+      localStorage.setItem(getMirrorKey(session.mode), serialized);
+    }
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function loadSessionMirror(mode: StoredMediaMode): R2PersistedSession | null {
+  try {
+    const raw = localStorage.getItem(getMirrorKey(mode));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as R2PersistedSession;
+    return parsed?.sessionId ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function clearSessionPointer(mode: StoredMediaMode): void {
   try {
     localStorage.removeItem(getPointerKey(mode));
+    localStorage.removeItem(getMirrorKey(mode));
   } catch {
     // ignore
   }
@@ -120,6 +149,7 @@ export function syncSessionManifestToR2(
   useKeepalive = false
 ): Promise<boolean> {
   saveSessionPointer(session);
+  saveSessionMirror(session);
   const nextTask = syncQueues[session.mode]
     .catch(() => false)
     .then(() =>
@@ -134,22 +164,32 @@ export async function restoreR2SessionForMode(mode: StoredMediaMode): Promise<{
   remainingSeconds: number | null;
 } | null> {
   const ptr = loadSessionPointer(mode);
-  if (!ptr?.sessionId) return null;
+  const mirror = loadSessionMirror(mode);
+  const targetSessionId = ptr?.sessionId || mirror?.sessionId;
+  if (!targetSessionId) return null;
 
+  const knownExpiry = ptr?.expiresAt ?? mirror?.expiresAt;
   // If expired before reload, purge R2 folder immediately
-  if (ptr.expiresAt && Date.now() >= ptr.expiresAt) {
+  if (knownExpiry && Date.now() >= knownExpiry) {
     clearSessionPointer(mode);
-    void cleanupR2TempSession(ptr.sessionId);
+    void cleanupR2TempSession(targetSessionId);
     return null;
   }
 
-  const manifest = await fetchJsonFromR2TempSession<R2PersistedSession>(
-    ptr.sessionId,
+  const r2Manifest = await fetchJsonFromR2TempSession<R2PersistedSession>(
+    targetSessionId,
     MANIFEST_DOC_ID
   );
 
-  if (!manifest || manifest.sessionId !== ptr.sessionId) {
-    // Keep pointer only if manifest hasn't arrived yet? No, if absent on R2, session is gone.
+  // Pick the newest manifest between R2 and local metadata mirror so zero progress is lost on rapid refresh
+  const manifest =
+    r2Manifest && mirror && mirror.sessionId === targetSessionId
+      ? mirror.updatedAt > r2Manifest.updatedAt
+        ? mirror
+        : r2Manifest
+      : r2Manifest || (mirror?.sessionId === targetSessionId ? mirror : null);
+
+  if (!manifest || manifest.sessionId !== targetSessionId) {
     clearSessionPointer(mode);
     return null;
   }
@@ -165,14 +205,14 @@ export async function restoreR2SessionForMode(mode: StoredMediaMode): Promise<{
 
   setActiveR2SessionForMode(mode, manifest.sessionId);
   for (const f of manifest.files) {
-    if (f.r2Key) {
-      hydrateR2ObjectRef(f.storageId, {
-        sessionId: manifest.sessionId,
-        key: f.r2Key,
-        filename: f.name,
-        mimeType: f.mimeType || 'application/octet-stream',
-      });
-    }
+    const safeId = f.storageId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-100);
+    const key = f.r2Key || `temp/${manifest.sessionId}/${safeId}`;
+    hydrateR2ObjectRef(f.storageId, {
+      sessionId: manifest.sessionId,
+      key,
+      filename: f.name,
+      mimeType: f.mimeType || 'application/octet-stream',
+    });
   }
   for (const z of manifest.savedZips ?? []) {
     if (z.r2Key) {

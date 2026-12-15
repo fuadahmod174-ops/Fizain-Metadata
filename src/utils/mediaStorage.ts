@@ -170,15 +170,18 @@ export function uploadFolderFilesToR2InBackground(params: {
     ref: R2StoredObjectRef | null;
     doneCount: number;
     totalCount: number;
+    error?: string;
   }) => void;
+  onUploadError?: (error: string) => void;
 }): Promise<void> {
   const {
     sessionId,
     mode,
     items,
-    concurrency = mode === 'video' ? 3 : 5,
+    concurrency = mode === 'video' ? 6 : 12,
     shouldAbort,
     onFileUploaded,
+    onUploadError,
   } = params;
 
   activeR2Sessions[mode] = sessionId;
@@ -188,6 +191,7 @@ export function uploadFolderFilesToR2InBackground(params: {
 
   let cursor = 0;
   let doneCount = 0;
+  let reportedFirstError = false;
 
   const runner = async () => {
     const worker = async () => {
@@ -197,9 +201,15 @@ export function uploadFolderFilesToR2InBackground(params: {
         const item = items[idx];
 
         let ref: R2StoredObjectRef | null = r2ObjectRegistry.get(item.storageId) ?? null;
+        let errorMsg: string | undefined;
         if (!ref) {
           const res = await saveMediaFileToStorage(item.storageId, mode, item.file);
           ref = res.ref ?? null;
+          errorMsg = res.r2Error;
+          if (errorMsg && !reportedFirstError) {
+            reportedFirstError = true;
+            onUploadError?.(errorMsg);
+          }
         }
         doneCount += 1;
         onFileUploaded?.({
@@ -208,6 +218,7 @@ export function uploadFolderFilesToR2InBackground(params: {
           ref,
           doneCount,
           totalCount: items.length,
+          error: errorMsg,
         });
       }
     };

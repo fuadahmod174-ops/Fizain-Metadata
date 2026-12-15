@@ -53,8 +53,8 @@ export async function readDroppedVideoItems(
   return readDroppedFilesByPredicate(dataTransfer, isSupportedVideoFile, 'videos');
 }
 
-// Cap concurrent browser <video> hardware decoders to 3 so dropping large 4K folders never stalls
-const MAX_VIDEO_DECODERS = 3;
+// Allow up to 6 concurrent browser <video> hardware decoders for fast video batches
+const MAX_VIDEO_DECODERS = 6;
 let activeDecoders = 0;
 const decoderQueue: Array<() => void> = [];
 
@@ -116,7 +116,7 @@ function waitForVideoFrameReady(video: HTMLVideoElement, filename: string): Prom
       } else {
         finish(new Error(`Timed out decoding ${filename} in browser.`));
       }
-    }, 12000);
+    }, 7000);
 
     video.addEventListener('loadeddata', onReady);
     video.addEventListener('canplay', onReady);
@@ -138,7 +138,7 @@ function seekVideoTo(video: HTMLVideoElement, targetSec: number): Promise<boolea
 
     const onSeeked = () => finish(true);
     const onError = () => finish(false);
-    const timer = window.setTimeout(() => finish(false), 2500);
+    const timer = window.setTimeout(() => finish(false), 1400);
 
     video.addEventListener('seeked', onSeeked);
     video.addEventListener('error', onError);
@@ -198,9 +198,8 @@ export async function extractVideoStoryboardForAI(file: File): Promise<VideoStor
 
     if (duration > 1.2) {
       const targets = [
-        duration * 0.12,
-        duration * 0.5,
-        Math.min(duration - 0.15, duration * 0.86),
+        duration * 0.2,
+        Math.min(duration - 0.15, duration * 0.78),
       ];
       for (const ts of targets) {
         const ok = await seekVideoTo(video, ts);

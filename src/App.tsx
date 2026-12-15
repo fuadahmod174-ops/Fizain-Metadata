@@ -7,6 +7,7 @@ import {
   Film,
   WifiOff,
   RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   auth,
@@ -48,6 +49,7 @@ import {
   waitForSessionUploads,
 } from './utils/mediaStorage';
 import {
+  checkR2WorkerHealth,
   cleanupR2TempSession,
   createR2ExportSessionId,
   createR2TempSessionId,
@@ -283,6 +285,7 @@ function WorkspaceApp() {
   } | null>(null);
   const [recentBatches, setRecentBatches] = useState<BatchRecord[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [r2HealthError, setR2HealthError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -309,6 +312,12 @@ function WorkspaceApp() {
   });
 
   useEffect(() => {
+    const probeStorageHealth = () => {
+      void checkR2WorkerHealth().then((h) => {
+        setR2HealthError(h.ok ? null : h.error || 'Cloud storage Worker unavailable.');
+      });
+    };
+
     const onOnline = () => {
       setIsOnline(true);
       setOfflineDismissed(false);
@@ -318,6 +327,7 @@ function WorkspaceApp() {
           setHasServerGeminiKey(Boolean(data.hasServerGeminiKey));
         })
         .catch(() => {});
+      probeStorageHealth();
     };
     const onOffline = () => {
       setIsOnline(false);
@@ -343,6 +353,7 @@ function WorkspaceApp() {
           setHasServerGeminiKey(Boolean(data.hasServerGeminiKey));
         })
         .catch(() => setHasServerGeminiKey(false));
+      probeStorageHealth();
     }
 
     return () => {
@@ -604,7 +615,8 @@ function WorkspaceApp() {
       };
       r2SessionRef.current[mode] = updated;
       const now = Date.now();
-      if (options?.force || now - lastManifestSyncAtRef.current[mode] >= 1200) {
+      const dynamicThrottleMs = Math.max(1200, Math.min(5000, updated.files.length * 2));
+      if (options?.force || now - lastManifestSyncAtRef.current[mode] >= dynamicThrottleMs) {
         lastManifestSyncAtRef.current[mode] = now;
         void syncSessionManifestToR2(updated, Boolean(options?.keepalive));
       }
@@ -898,13 +910,21 @@ function WorkspaceApp() {
           [mode]: { done: 0, total: uploadItems.length },
         }));
 
+        const syncInterval = Math.max(15, Math.ceil(uploadItems.length / 15));
         void uploadFolderFilesToR2InBackground({
           sessionId,
           mode,
           items: uploadItems,
           shouldAbort: () => uploadTokenRef.current[mode] !== myToken,
+          onUploadError: (errMsg) => {
+            if (uploadTokenRef.current[mode] !== myToken) return;
+            setR2HealthError(errMsg);
+          },
           onFileUploaded: ({ index, ref, doneCount, totalCount }) => {
             if (uploadTokenRef.current[mode] !== myToken) return;
+            if (ref && doneCount === totalCount) {
+              setR2HealthError(null);
+            }
             const activeSess = r2SessionRef.current[mode];
             if (activeSess && activeSess.files[index]) {
               activeSess.files[index].uploaded = Boolean(ref);
@@ -914,7 +934,7 @@ function WorkspaceApp() {
               ...prev,
               [mode]: doneCount >= totalCount ? null : { done: doneCount, total: totalCount },
             }));
-            if (doneCount % 6 === 0 || doneCount === totalCount) {
+            if (doneCount % syncInterval === 0 || doneCount === totalCount) {
               persistSessionUpdate(mode, undefined, { force: doneCount === totalCount });
             }
           },
@@ -1927,6 +1947,28 @@ function WorkspaceApp() {
           <div className="surface-3d rounded-xl px-3.5 py-2 border-red-500/40 flex items-center gap-2 text-xs text-zinc-100">
             <CheckCircle2 className="w-3.5 h-3.5 text-red-400 shrink-0" />
             <span>{toastMsg}</span>
+          </div>
+        )}
+        {r2HealthError && (
+          <div className="surface-3d rounded-xl px-3.5 py-2.5 border border-amber-500/40 bg-amber-950/25 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-200">
+            <div className="flex items-start sm:items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+              <span>
+                <strong className="font-semibold">Cloud Storage Issue:</strong> {r2HealthError}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void checkR2WorkerHealth().then((h) => {
+                  setR2HealthError(h.ok ? null : h.error || 'Cloud storage Worker unavailable.');
+                  if (h.ok) showToast('Cloud storage connection restored.');
+                });
+              }}
+              className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-white cursor-pointer shrink-0 self-start sm:self-auto"
+            >
+              Recheck Storage
+            </button>
           </div>
         )}
 

@@ -231,11 +231,11 @@ function encodeNormalizedJpeg(
  */
 async function extractEmbeddedJpegPreview(file: File): Promise<Blob | null> {
   try {
-    const sliceBytes = new Uint8Array(await file.slice(0, Math.min(file.size, 6 * 1024 * 1024)).arrayBuffer());
+    const sliceBytes = new Uint8Array(await file.slice(0, Math.min(file.size, 1_500_000)).arrayBuffer());
     for (let i = 0; i < sliceBytes.length - 4; i++) {
       if (sliceBytes[i] === 0xff && sliceBytes[i + 1] === 0xd8 && sliceBytes[i + 2] === 0xff) {
-        // Look ahead for matching EOI marker
-        for (let j = i + 4096; j < sliceBytes.length - 1; j++) {
+        const searchLimit = Math.min(sliceBytes.length - 1, i + 250_000);
+        for (let j = i + 4096; j < searchLimit; j++) {
           if (sliceBytes[j] === 0xff && sliceBytes[j + 1] === 0xd9) {
             const candidate = new Blob([sliceBytes.subarray(i, j + 2)], { type: 'image/jpeg' });
             try {
@@ -332,8 +332,8 @@ export async function compressImageForAI(file: File): Promise<{ base64: string; 
     }
 
     const passes: Array<{ maxDim: number; quality: number }> = [
-      { maxDim: 640, quality: 0.72 },
-      { maxDim: 512, quality: 0.56 },
+      { maxDim: 512, quality: 0.65 },
+      { maxDim: 384, quality: 0.5 },
     ];
 
     for (const pass of passes) {

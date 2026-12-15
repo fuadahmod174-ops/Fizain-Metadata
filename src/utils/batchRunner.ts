@@ -113,9 +113,18 @@ export async function runHighSpeedBatch(params: {
   const itemNoun = isVideo ? 'videos' : 'images';
 
   const getDefaultConcurrency = (providerId: string): number => {
-    if (providerId === 'gemini') return 5;
-    if (providerId === 'groq') return 4;
-    return 3;
+    if (providerId === 'gemini') return 12;
+    if (
+      providerId === 'groq' ||
+      providerId === 'openrouter' ||
+      providerId === 'nvidia' ||
+      providerId === 'fireworks' ||
+      providerId === 'together' ||
+      providerId === 'sambanova'
+    ) {
+      return 8;
+    }
+    return 6;
   };
 
   const pool: InternalKeyState[] = keys
@@ -144,7 +153,7 @@ export async function runHighSpeedBatch(params: {
       consecutive429s: 0,
       slowStrikes: 0,
       inFlight: 0,
-      maxInFlight: 5,
+      maxInFlight: 12,
       lastCooldownSetAt: 0,
     });
   }
@@ -154,7 +163,7 @@ export async function runHighSpeedBatch(params: {
   }
 
   const concurrency = Math.min(
-    18,
+    48,
     Math.max(1, pool.reduce((sum, k) => sum + k.maxInFlight, 0))
   );
   let lastExhaustedReason = '';
@@ -236,7 +245,7 @@ export async function runHighSpeedBatch(params: {
 
   // Look-ahead media preparation cache so workers don't stall decoding/resizing images or video frames sequentially
   const compressedCache = new Map<number, Promise<PreparedVisualPayload>>();
-  const prefetchAhead = Math.min(4, Math.max(2, concurrency));
+  const prefetchAhead = Math.min(16, Math.max(6, concurrency));
   const ensurePrefetched = (idx: number) => {
     if (idx < 0 || idx >= files.length || signal.aborted || fatalAuthStop) return;
     if (!compressedCache.has(idx)) {
@@ -547,17 +556,20 @@ export async function runHighSpeedBatch(params: {
               continue;
             } else if (payload.rateLimited || response.status === 429) {
               rateLimitWaitsByIdx[fileIdx] += 1;
-              // Throttle concurrency on this key to 1 after any rate limit so bursts stop
-              activeKey.maxInFlight = 1;
               const now = Date.now();
               // Avoid triple-escalating consecutive429s when multiple in-flight requests from the same burst fail together
               if (now - activeKey.lastCooldownSetAt > 2500) {
                 activeKey.consecutive429s = Math.min(4, activeKey.consecutive429s + 1);
                 activeKey.lastCooldownSetAt = now;
               }
+              // Smoothly scale down concurrency on rate limit without permanently crippling throughput
+              activeKey.maxInFlight =
+                activeKey.consecutive429s >= 3
+                  ? 1
+                  : Math.max(2, Math.floor(activeKey.maxInFlight * 0.6));
               const computedCooldown =
                 payload.retryAfterMs ||
-                Math.min(60000, 8000 * Math.pow(1.75, Math.max(0, activeKey.consecutive429s - 1)));
+                Math.min(60000, 6000 * Math.pow(1.75, Math.max(0, activeKey.consecutive429s - 1)));
 
               activeKey.status = 'cooldown';
               activeKey.cooldownUntil = Math.max(activeKey.cooldownUntil || 0, now + computedCooldown);
@@ -616,6 +628,10 @@ export async function runHighSpeedBatch(params: {
           // Success: update EMA latency & demote persistently slow models if faster ones exist
           activeKey.consecutive429s = 0;
           activeKey.requestsSucceeded += 1;
+          const targetMax = getDefaultConcurrency(activeKey.providerId);
+          if (activeKey.requestsSucceeded % 10 === 0 && activeKey.maxInFlight < targetMax) {
+            activeKey.maxInFlight += 1;
+          }
           activeKey.avgLatencyMs =
             activeKey.avgLatencyMs === undefined
               ? elapsedMs
@@ -662,7 +678,8 @@ export async function runHighSpeedBatch(params: {
             });
           }
 
-          await storageWritePromise;
+          // Keep R2 upload running in parallel without blocking AI extraction speed
+          void storageWritePromise;
           if (completedFileIndices.has(fileIdx)) {
             return;
           }
@@ -784,7 +801,7 @@ export async function runHighSpeedBatch(params: {
       const workerCount = Math.min(concurrency, currentPassQueue.length);
       const workers = Array.from({ length: workerCount }, async (_unused, workerIdx) => {
         if (workerIdx > 0) {
-          await sleep(workerIdx * 35, signal);
+          await sleep(workerIdx * 5, signal);
         }
         while (!signal.aborted && !fatalAuthStop) {
           const cursor = queueCursor++;

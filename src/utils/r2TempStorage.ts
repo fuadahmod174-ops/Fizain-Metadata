@@ -31,7 +31,8 @@ export function loadR2StorageConfig(): R2StorageConfig {
     const parsed = JSON.parse(raw) as Partial<R2StorageConfig>;
     const normalizedUrl = normalizeWorkerUrl(parsed.workerUrl || '') || BUILTIN_R2_WORKER_URL;
     return {
-      enabled: parsed.enabled !== undefined ? Boolean(parsed.enabled && normalizedUrl) : true,
+      // Built-in R2 storage is always active (ignore stale enabled:false from older config versions)
+      enabled: Boolean(normalizedUrl),
       workerUrl: normalizedUrl,
       authToken: String(parsed.authToken || ''),
     };
@@ -82,6 +83,30 @@ function buildHeaders(cfg: R2StorageConfig, extra?: Record<string, string>): Rec
     headers['X-Fizain-Token'] = cfg.authToken;
   }
   return headers;
+}
+
+export async function checkR2WorkerHealth(): Promise<{ ok: boolean; error?: string }> {
+  const cfg = loadR2StorageConfig();
+  if (!cfg.workerUrl) return { ok: false, error: 'R2 Worker URL not configured.' };
+  try {
+    const res = await fetch(`${cfg.workerUrl}/health`, {
+      method: 'GET',
+      headers: buildHeaders(cfg),
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok || !data.ok) {
+      return {
+        ok: false,
+        error: data.error || `R2 Worker returned HTTP ${res.status}`,
+      };
+    }
+    return { ok: true };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach R2 storage Worker',
+    };
+  }
 }
 
 export async function testR2WorkerConnection(
@@ -174,7 +199,8 @@ async function uploadFileToR2Once(
       }
     );
     if (!res.ok) {
-      throw new Error(`R2 temp upload failed (${res.status})`);
+      const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(errBody?.error || `R2 temp upload failed (${res.status})`);
     }
     const payload = (await res.json()) as { key: string };
     return {

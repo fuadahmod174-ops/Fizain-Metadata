@@ -9,12 +9,24 @@ import { WebSocketServer, type WebSocket } from 'ws';
 dotenv.config();
 
 const serverGeminiKey = process.env.GEMINI_API_KEY?.trim() || '';
-const ai = serverGeminiKey
-  ? new GoogleGenAI({
-      apiKey: serverGeminiKey,
+const geminiClientCache = new Map<string, GoogleGenAI>();
+function getCachedGeminiClient(apiKey: string): GoogleGenAI {
+  let client = geminiClientCache.get(apiKey);
+  if (!client) {
+    if (geminiClientCache.size >= 50) {
+      const oldestKey = geminiClientCache.keys().next().value;
+      if (oldestKey) geminiClientCache.delete(oldestKey);
+    }
+    client = new GoogleGenAI({
+      apiKey,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    })
-  : null;
+    });
+    geminiClientCache.set(apiKey, client);
+  }
+  return client;
+}
+
+const ai = serverGeminiKey ? getCachedGeminiClient(serverGeminiKey) : null;
 
 // Dedicated v1beta clients required for TTS speechConfig/speechMetadata and Live API BidiGenerateContent
 const ttsAi = serverGeminiKey
@@ -352,14 +364,7 @@ app.post('/api/extract', async (req, res) => {
         return res.status(400).json({ error: 'No Gemini API key provided', retryable: false });
       }
 
-      const ai = new GoogleGenAI({
-        apiKey: effectiveKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
+      const ai = getCachedGeminiClient(effectiveKey);
 
       const preferred =
         modelId === 'gemini-4-hydrogen' ||
@@ -388,6 +393,9 @@ app.post('/api/extract', async (req, res) => {
             config: {
               systemInstruction: activeSystemPrompt,
               responseMimeType: 'application/json',
+              ...(candidateModel.startsWith('gemini-2.5-')
+                ? { thinkingConfig: { thinkingBudget: 0 } }
+                : {}),
               responseSchema: {
                 type: Type.OBJECT,
                 properties: {

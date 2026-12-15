@@ -1020,7 +1020,7 @@ export async function saveExportDirectlyToFolder(
   let embeddedMediaCount = 0;
   let completedTasks = 0;
   let nextIdx = 0;
-  const concurrency = mediaMode === 'video' ? 2 : 4;
+  const concurrency = mediaMode === 'video' ? 4 : 10;
 
   const worker = async () => {
     while (true) {
@@ -1115,7 +1115,7 @@ export async function downloadSelectedPlatformCsvs(
 
   // Safe chunk budgets so 1,000+ files or multi-GB video batches never crash browser RAM
   const MAX_ZIP_BYTES = 260 * 1024 * 1024; // 260 MB per ZIP part
-  const MAX_ZIP_FILES = 300; // 300 media files per ZIP part
+  const MAX_ZIP_FILES = 600; // 600 media files per ZIP part
   const OVERSIZED_SINGLE_FILE_BYTES = 950 * 1024 * 1024; // >950 MB downloads directly without JSZip RAM copy
 
   let zip = new JSZip();
@@ -1154,8 +1154,8 @@ export async function downloadSelectedPlatformCsvs(
     }
   };
 
-  // Process media in small bounded waves so main-thread memory stays flat for thousands of files
-  const WAVE_SIZE = mediaMode === 'video' ? 2 : 4;
+  // Process media in bounded parallel waves so packaging stays fast without spiking memory
+  const WAVE_SIZE = mediaMode === 'video' ? 4 : 12;
   for (let i = 0; i < mediaTasks.length; i += WAVE_SIZE) {
     const wave = mediaTasks.slice(i, i + WAVE_SIZE);
     const prepared = await Promise.all(
