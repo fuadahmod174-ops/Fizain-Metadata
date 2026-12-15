@@ -328,16 +328,8 @@ export async function runHighSpeedBatch(params: {
     const storageWritePromise = savedStorageIndices.has(fileIdx)
       ? Promise.resolve()
       : saveMediaFileToStorage(mediaStorageId, mediaType, file)
-          .then((res) => {
+          .then(() => {
             savedStorageIndices.add(fileIdx);
-            if (res.r2Error && fileIdx === 0) {
-              callbacks.onLog(
-                makeLog(
-                  'warn',
-                  `R2 temp upload note (${res.r2Error}) — using local browser file pointers instead.`
-                )
-              );
-            }
           })
           .catch(() => undefined);
 

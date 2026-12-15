@@ -13,9 +13,11 @@ export interface R2StoredObjectRef {
   mimeType: string;
 }
 
+const BUILTIN_R2_WORKER_URL = 'https://fizainmetadata.fuadahmod174.workers.dev';
+
 const DEFAULT_CONFIG: R2StorageConfig = {
-  enabled: false,
-  workerUrl: '',
+  enabled: true,
+  workerUrl: BUILTIN_R2_WORKER_URL,
   authToken: '',
 };
 
@@ -27,9 +29,10 @@ export function loadR2StorageConfig(): R2StorageConfig {
     const raw = localStorage.getItem(R2_CONFIG_KEY);
     if (!raw) return DEFAULT_CONFIG;
     const parsed = JSON.parse(raw) as Partial<R2StorageConfig>;
+    const normalizedUrl = normalizeWorkerUrl(parsed.workerUrl || '') || BUILTIN_R2_WORKER_URL;
     return {
-      enabled: Boolean(parsed.enabled && parsed.workerUrl?.trim()),
-      workerUrl: normalizeWorkerUrl(parsed.workerUrl || ''),
+      enabled: parsed.enabled !== undefined ? Boolean(parsed.enabled && normalizedUrl) : true,
+      workerUrl: normalizedUrl,
       authToken: String(parsed.authToken || ''),
     };
   } catch {
@@ -38,9 +41,10 @@ export function loadR2StorageConfig(): R2StorageConfig {
 }
 
 export function saveR2StorageConfig(config: R2StorageConfig): R2StorageConfig {
+  const normalizedUrl = normalizeWorkerUrl(config.workerUrl) || BUILTIN_R2_WORKER_URL;
   const normalized: R2StorageConfig = {
     enabled: Boolean(config.enabled),
-    workerUrl: normalizeWorkerUrl(config.workerUrl),
+    workerUrl: normalizedUrl,
     authToken: config.authToken.trim(),
   };
   try {
@@ -52,7 +56,9 @@ export function saveR2StorageConfig(config: R2StorageConfig): R2StorageConfig {
 }
 
 export function normalizeWorkerUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, '');
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 }
 
 export function isR2TempStorageActive(): boolean {

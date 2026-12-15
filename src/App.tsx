@@ -48,7 +48,6 @@ import { runHighSpeedBatch, type FailedBatchFile, type LogEntry } from './utils/
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginGate } from './components/LoginGate';
 import { ModelPoolSection } from './components/ModelPoolSection';
-import { R2StorageBar } from './components/R2StorageBar';
 import { FolderExportSection } from './components/FolderExportSection';
 import { VideoExportSection, VIDEO_FORMAT_OPTIONS } from './components/VideoExportSection';
 import { DashboardSection } from './components/DashboardSection';
@@ -668,13 +667,8 @@ function WorkspaceApp() {
     durationSec: number,
     summaryToast: string
   ) => {
-    const r2Cleaned = await cleanupR2SessionForMode(mode);
-    const r2Suffix =
-      r2Cleaned.deletedFiles > 0
-        ? ` · Deleted ${r2Cleaned.deletedFiles} temp R2 files.`
-        : '';
-
-    showToast(`${summaryToast}${r2Suffix}`);
+    void cleanupR2SessionForMode(mode);
+    showToast(summaryToast);
     startAutoCleanCountdown(mode);
 
     if (user?.uid) {
@@ -929,24 +923,13 @@ function WorkspaceApp() {
     const baseRetries = appendToExisting ? existingRetries : 0;
     if (!appendToExisting) {
       await clearModeMediaFromStorage(mode);
-      const r2Session = startR2SessionForMode(mode);
+      startR2SessionForMode(mode);
       setTotal(targetFiles.length);
       setDone(0);
       setRetries(0);
       setElapsed(0);
       setModeResults([]);
-      setModeLogs(
-        r2Session
-          ? [
-              {
-                id: `r2-${Date.now()}`,
-                timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
-                level: 'info',
-                message: `Cloudflare R2 temp session temp/${r2Session}/ active on fizainmetadata (auto-deletes after download).`,
-              },
-            ]
-          : []
-      );
+      setModeLogs([]);
     }
     setModeFailed([]);
 
@@ -1224,8 +1207,6 @@ function WorkspaceApp() {
           onToggleKey={handleToggleKey}
           onUpdateKey={handleUpdateKey}
         />
-
-        <R2StorageBar />
 
         {/* Workspace Section Switcher: Image CSV vs Video CSV (uses shared AI Model Pool above) */}
         <div
