@@ -258,6 +258,22 @@ export async function deleteMediaFilesFromStorage(ids: string[]): Promise<void> 
   }
 }
 
+export function clearInMemoryMediaForMode(mode: StoredMediaMode, rawSessionId?: string): void {
+  for (const [k, rec] of sessionFileRegistry.entries()) {
+    if (rec.mode === mode) sessionFileRegistry.delete(k);
+  }
+  if (rawSessionId) {
+    for (const [id, ref] of r2ObjectRegistry.entries()) {
+      if (ref.sessionId === rawSessionId) {
+        r2ObjectRegistry.delete(id);
+      }
+    }
+    if (activeR2Sessions[mode] === rawSessionId) {
+      activeR2Sessions[mode] = '';
+    }
+  }
+}
+
 export async function clearModeMediaFromStorage(
   mode: StoredMediaMode
 ): Promise<{ r2DeletedFiles: number }> {

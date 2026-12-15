@@ -167,8 +167,8 @@ export function FolderExportSection({
             {uploadProgress && uploadProgress.done < uploadProgress.total
               ? `Saving ${uploadProgress.done}/${uploadProgress.total}...`
               : files.length > 0
-                ? 'Saved 1h after finish'
-                : 'Kept 1h after finish'}
+                ? 'ZIP saved 1h after finish'
+                : 'ZIP kept 1h after finish'}
           </span>
         </div>
 

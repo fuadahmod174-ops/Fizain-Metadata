@@ -27,9 +27,19 @@ export interface R2SessionFileMeta {
   uploaded: boolean;
 }
 
+export interface SavedR2ZipArchive {
+  id: string;
+  filename: string;
+  size: number;
+  sessionId: string;
+  r2Key: string;
+  createdAt: number;
+}
+
 export interface R2PersistedSession {
   version: 1;
   sessionId: string;
+  rawSessionId?: string;
   mode: StoredMediaMode;
   folderName: string;
   status: 'idle' | 'running' | 'completed';
@@ -37,6 +47,7 @@ export interface R2PersistedSession {
   targetFormats: TargetFormat[];
   files: R2SessionFileMeta[];
   results: ExtractedMetadataItem[];
+  savedZips?: SavedR2ZipArchive[];
   retriesCount: number;
   elapsedSeconds: number;
   createdAt: number;
@@ -47,6 +58,7 @@ export interface R2PersistedSession {
 
 interface SessionPointer {
   sessionId: string;
+  rawSessionId?: string;
   mode: StoredMediaMode;
   status: R2PersistedSession['status'];
   expiresAt?: number;
@@ -57,10 +69,16 @@ function getPointerKey(mode: StoredMediaMode): string {
   return `${SESSION_POINTER_PREFIX}${mode}`;
 }
 
-export function saveSessionPointer(session: Pick<R2PersistedSession, 'sessionId' | 'mode' | 'status' | 'expiresAt' | 'updatedAt'>): void {
+export function saveSessionPointer(
+  session: Pick<
+    R2PersistedSession,
+    'sessionId' | 'rawSessionId' | 'mode' | 'status' | 'expiresAt' | 'updatedAt'
+  >
+): void {
   try {
     const ptr: SessionPointer = {
       sessionId: session.sessionId,
+      rawSessionId: session.rawSessionId,
       mode: session.mode,
       status: session.status,
       expiresAt: session.expiresAt,
@@ -139,6 +157,9 @@ export async function restoreR2SessionForMode(mode: StoredMediaMode): Promise<{
   if (manifest.expiresAt && Date.now() >= manifest.expiresAt) {
     clearSessionPointer(mode);
     void cleanupR2TempSession(manifest.sessionId);
+    if (manifest.rawSessionId && manifest.rawSessionId !== manifest.sessionId) {
+      void cleanupR2TempSession(manifest.rawSessionId);
+    }
     return null;
   }
 
@@ -150,6 +171,16 @@ export async function restoreR2SessionForMode(mode: StoredMediaMode): Promise<{
         key: f.r2Key,
         filename: f.name,
         mimeType: f.mimeType || 'application/octet-stream',
+      });
+    }
+  }
+  for (const z of manifest.savedZips ?? []) {
+    if (z.r2Key) {
+      hydrateR2ObjectRef(z.id, {
+        sessionId: z.sessionId,
+        key: z.r2Key,
+        filename: z.filename,
+        mimeType: 'application/zip',
       });
     }
   }
@@ -176,11 +207,17 @@ function fHasKey(files: R2SessionFileMeta[], storageId: string): boolean {
   return files.some((f) => f.storageId === storageId && Boolean(f.r2Key));
 }
 
-export async function deleteR2PersistedSession(mode: StoredMediaMode, sessionId?: string): Promise<void> {
+export async function deleteR2PersistedSession(
+  mode: StoredMediaMode,
+  sessionId?: string,
+  extraRawSessionId?: string
+): Promise<void> {
   const ptr = loadSessionPointer(mode);
-  const targetId = sessionId || ptr?.sessionId || '';
+  const targets = new Set<string>(
+    [sessionId, ptr?.sessionId, extraRawSessionId, ptr?.rawSessionId].filter(
+      (id): id is string => Boolean(id && id.trim())
+    )
+  );
   clearSessionPointer(mode);
-  if (targetId) {
-    await cleanupR2TempSession(targetId);
-  }
+  await Promise.all(Array.from(targets).map((id) => cleanupR2TempSession(id)));
 }

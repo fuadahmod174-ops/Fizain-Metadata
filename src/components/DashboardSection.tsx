@@ -19,6 +19,14 @@ import {
 } from '../utils/csvExporter';
 import type { LogEntry } from '../utils/batchRunner';
 import type { BatchRecord, TargetFormat } from '../lib/firebase';
+import type { SavedR2ZipArchive } from '../utils/r2SessionManager';
+
+function formatZipBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 interface DashboardSectionProps {
   mediaMode?: 'image' | 'video';
@@ -34,6 +42,7 @@ interface DashboardSectionProps {
   exportProgress: { done: number; total: number; currentFilename: string } | null;
   logs: LogEntry[];
   results: ExtractedMetadataItem[];
+  savedZips: SavedR2ZipArchive[];
   targetFormats: TargetFormat[];
   selectedPlatforms: StockPlatformId[];
   recentBatches: BatchRecord[];
@@ -44,6 +53,8 @@ interface DashboardSectionProps {
   onUpdateItemTitle: (id: string, newTitle: string) => void;
   onRemoveResultItem: (id: string) => void;
   onDownloadCsvs: () => void;
+  onDownloadSavedZip: (zip: SavedR2ZipArchive) => void;
+  onDownloadAllSavedZips: () => void;
   onSaveToFolder?: () => void;
   onRetryFailed: () => void;
   onClearSessionNow: () => void;
@@ -65,6 +76,7 @@ export function DashboardSection({
   exportProgress,
   logs,
   results,
+  savedZips,
   targetFormats,
   selectedPlatforms,
   recentBatches,
@@ -75,6 +87,8 @@ export function DashboardSection({
   onUpdateItemTitle,
   onRemoveResultItem,
   onDownloadCsvs,
+  onDownloadSavedZip,
+  onDownloadAllSavedZips,
   onSaveToFolder,
   onRetryFailed,
   onClearSessionNow,
@@ -94,6 +108,10 @@ export function DashboardSection({
   const hasStoredMedia = useMemo(
     () => results.some((r) => Boolean(r.mediaStorageId)),
     [results]
+  );
+  const totalSavedZipBytes = useMemo(
+    () => savedZips.reduce((sum, z) => sum + (z.size || 0), 0),
+    [savedZips]
   );
   const hasCustomFilenames = useMemo(
     () => results.some((r) => Boolean(r.customFilename && r.customFilename.trim().length > 0)),
@@ -158,11 +176,11 @@ export function DashboardSection({
               </button>
             )}
 
-            {autoCleanSeconds !== null && results.length > 0 && (
+            {autoCleanSeconds !== null && (results.length > 0 || savedZips.length > 0) && (
               <button
                 type="button"
                 onClick={onClearSessionNow}
-                title="Files stay saved for 1 hour — click to delete saved files now"
+                title="Generated ZIP stays saved for 1 hour — click to delete saved ZIP now"
                 className="btn-3d-dark py-2 px-2.5 rounded-lg text-[11px] font-mono tabular-nums text-zinc-300 hover:text-red-300 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Trash2 className="w-3 h-3 text-red-400" />
@@ -194,30 +212,58 @@ export function DashboardSection({
               </button>
             )}
 
+            {!hasStoredMedia && savedZips.length > 0 && (
+              <button
+                type="button"
+                disabled={
+                  isExporting ||
+                  results.length === 0 ||
+                  selectedPlatforms.length === 0 ||
+                  targetFormats.length === 0
+                }
+                onClick={onDownloadCsvs}
+                title="Export updated CSVs only (original media files were deleted after ZIP generation)"
+                className="btn-3d-dark py-2 px-3 rounded-lg text-xs font-semibold text-zinc-200 hover:text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-red-400" />
+                <span>
+                  Export CSV{targetFormats.length * selectedPlatforms.length > 1 ? 's' : ''}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               disabled={
                 isExporting ||
-                results.length === 0 ||
-                selectedPlatforms.length === 0 ||
-                targetFormats.length === 0
+                ((!hasStoredMedia && savedZips.length > 0)
+                  ? false
+                  : results.length === 0 ||
+                    selectedPlatforms.length === 0 ||
+                    targetFormats.length === 0)
               }
-              onClick={onDownloadCsvs}
+              onClick={!hasStoredMedia && savedZips.length > 0 ? onDownloadAllSavedZips : onDownloadCsvs}
               className="btn-3d-red py-2 px-4 rounded-lg text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>
                 {isExporting
                   ? exportProgress
-                    ? `Preparing ${exportProgress.done}/${exportProgress.total}...`
+                    ? exportProgress.total > 0
+                      ? `Preparing ${exportProgress.done}/${exportProgress.total}...`
+                      : exportProgress.currentFilename || 'Saving ZIP...'
                     : 'Packaging Folder...'
-                  : hasStoredMedia || results.length === 0
-                    ? `Download Folder (${results.length} files + ${targetFormats.length * selectedPlatforms.length} CSV${
-                        targetFormats.length * selectedPlatforms.length > 1 ? 's' : ''
-                      })`
-                    : targetFormats.length * selectedPlatforms.length > 1
-                      ? `Download Folder (${targetFormats.length * selectedPlatforms.length} CSVs)`
-                      : `Export CSV (${results.length} rows)`}
+                  : !hasStoredMedia && savedZips.length > 0
+                    ? savedZips.length > 1
+                      ? `Download Saved ZIPs (${savedZips.length} parts · ${formatZipBytes(totalSavedZipBytes)})`
+                      : `Download Saved ZIP (${formatZipBytes(totalSavedZipBytes)})`
+                    : hasStoredMedia || results.length === 0
+                      ? `Download Folder (${results.length} files + ${targetFormats.length * selectedPlatforms.length} CSV${
+                          targetFormats.length * selectedPlatforms.length > 1 ? 's' : ''
+                        })`
+                      : targetFormats.length * selectedPlatforms.length > 1
+                        ? `Download Folder (${targetFormats.length * selectedPlatforms.length} CSVs)`
+                        : `Export CSV (${results.length} rows)`}
               </span>
             </button>
           </div>
@@ -310,14 +356,37 @@ export function DashboardSection({
             </div>
           </div>
 
-          {hasStoredMedia && (
+          {hasStoredMedia ? (
             <div className="mb-3 rounded-lg px-3 py-2 bg-emerald-950/25 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-200">
               <span>
-                <strong className="font-semibold">Cloud Storage Ready:</strong> Files stay saved for 1 hour (even across page refreshes) and bundle each{' '}
-                {mediaMode === 'video' ? 'video' : 'image'} with 5-star EXIF &amp; AI-clean metadata alongside your CSVs in one folder.
+                <strong className="font-semibold">Cloud Storage Ready:</strong> Files will package into a ZIP folder with 5-star EXIF &amp; AI-clean metadata. Uploaded source files are deleted immediately after your ZIP is generated, while the ZIP stays saved for 1 hour.
               </span>
             </div>
-          )}
+          ) : savedZips.length > 0 ? (
+            <div className="mb-3 rounded-lg px-3 py-2.5 bg-emerald-950/25 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-emerald-200">
+              <span>
+                <strong className="font-semibold">Saved ZIP Ready (1h):</strong>{' '}
+                {savedZips.length === 1 ? savedZips[0].filename : `${savedZips.length} ZIP parts`} (
+                {formatZipBytes(totalSavedZipBytes)}) stays saved on the web for 1 hour even if you refresh. Uploaded source files were deleted.
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {savedZips.map((zip) => (
+                  <button
+                    key={zip.id}
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => onDownloadSavedZip(zip)}
+                    className="btn-3d-dark px-2.5 py-1 rounded text-[11px] font-mono text-white hover:text-emerald-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  >
+                    <Download className="w-3 h-3 text-emerald-400" />
+                    <span>
+                      {zip.filename} ({formatZipBytes(zip.size)})
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
 
           {targetFormats.length === 1 && primaryFormat !== 'original' && (
             <div className="mb-3 rounded-lg px-3 py-2 bg-amber-950/35 border border-amber-600/35 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">

@@ -71,6 +71,11 @@ export function createR2TempSessionId(mode: 'image' | 'video'): string {
   return `fizain-${mode}-${Date.now()}-${rand}`;
 }
 
+export function createR2ExportSessionId(mode: 'image' | 'video'): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `fizain-${mode}-zip-${Date.now()}-${rand}`;
+}
+
 function buildHeaders(cfg: R2StorageConfig, extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = { ...(extra || {}) };
   if (cfg.authToken) {

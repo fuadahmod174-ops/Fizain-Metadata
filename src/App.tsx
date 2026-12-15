@@ -33,18 +33,27 @@ import {
   downloadSelectedPlatformCsvs,
   saveExportDirectlyToFolder,
   makeSeoFilenameFromTitle,
+  triggerBlobDownload,
   type ExtractedMetadataItem,
   type StockPlatformId,
 } from './utils/csvExporter';
 import {
+  clearInMemoryMediaForMode,
   clearModeMediaFromStorage,
   deleteMediaFilesFromStorage,
   makeMediaStorageId,
+  setActiveR2SessionForMode,
   startR2SessionForMode,
   uploadFolderFilesToR2InBackground,
   waitForSessionUploads,
 } from './utils/mediaStorage';
-import { createR2TempSessionId } from './utils/r2TempStorage';
+import {
+  cleanupR2TempSession,
+  createR2ExportSessionId,
+  createR2TempSessionId,
+  downloadFileFromR2TempSession,
+  uploadFileToR2TempSession,
+} from './utils/r2TempStorage';
 import {
   deleteR2PersistedSession,
   R2_RETENTION_MS,
@@ -53,6 +62,7 @@ import {
   syncSessionManifestToR2,
   type R2PersistedSession,
   type R2SessionFileMeta,
+  type SavedR2ZipArchive,
 } from './utils/r2SessionManager';
 import {
   getDetectedFileName,
@@ -235,6 +245,7 @@ function WorkspaceApp() {
   const [autoCleanSeconds, setAutoCleanSeconds] = useState<number | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [results, setResults] = useState<ExtractedMetadataItem[]>([]);
+  const [savedZips, setSavedZips] = useState<SavedR2ZipArchive[]>([]);
   const [failedFiles, setFailedFiles] = useState<FailedBatchFile[]>([]);
 
   // Video CSV workspace state
@@ -254,6 +265,7 @@ function WorkspaceApp() {
   const [videoAutoCleanSeconds, setVideoAutoCleanSeconds] = useState<number | null>(null);
   const [videoLogs, setVideoLogs] = useState<LogEntry[]>([]);
   const [videoResults, setVideoResults] = useState<ExtractedMetadataItem[]>([]);
+  const [videoSavedZips, setVideoSavedZips] = useState<SavedR2ZipArchive[]>([]);
   const [videoFailedFiles, setVideoFailedFiles] = useState<FailedBatchFile[]>([]);
 
   const [activeJobMode, setActiveJobMode] = useState<WorkspaceMode | null>(null);
@@ -518,12 +530,13 @@ function WorkspaceApp() {
       r2SessionRef.current[mode] = null;
       cancelAutoClean(mode);
       setUploadProgressByMode((prev) => ({ ...prev, [mode]: null }));
-      void deleteR2PersistedSession(mode, existingSession?.sessionId);
+      void deleteR2PersistedSession(mode, existingSession?.sessionId, existingSession?.rawSessionId);
       void clearModeMediaFromStorage(mode);
       if (mode === 'video') {
         setVideoFiles([]);
         setVideoFolderName('');
         setVideoResults([]);
+        setVideoSavedZips([]);
         setVideoFailedFiles([]);
         setVideoBatchTotalFiles(0);
         setVideoLogs([]);
@@ -534,6 +547,7 @@ function WorkspaceApp() {
         setFiles([]);
         setFolderName('');
         setResults([]);
+        setSavedZips([]);
         setFailedFiles([]);
         setBatchTotalFiles(0);
         setLogs([]);
@@ -634,7 +648,8 @@ function WorkspaceApp() {
         if (s.selectedPlatforms.length > 0) setSelectedPlatforms(s.selectedPlatforms);
         if (s.targetFormats.length > 0) setTargetFormats(s.targetFormats);
         setResults(s.results);
-        setBatchTotalFiles(s.files.length);
+        setSavedZips(s.savedZips ?? []);
+        setBatchTotalFiles(s.files.length || s.results.length);
         setProcessedCount(s.results.length);
         setRetriesCount(s.retriesCount || 0);
         setElapsedSeconds(s.elapsedSeconds || 0);
@@ -642,13 +657,17 @@ function WorkspaceApp() {
         if (s.status === 'completed') {
           setFiles([]);
           startAutoCleanCountdown('image', imgRestored.remainingSeconds ?? R2_RETENTION_SECONDS);
+          const zipCount = s.savedZips?.length ?? 0;
           setLogs((prev) => [
             ...prev,
             {
               id: `restore-img-${Date.now()}`,
               timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
               level: 'info',
-              message: `Restored completed image batch (${s.results.length} items) — saved in cloud for 1 hour.`,
+              message:
+                zipCount > 0
+                  ? `Restored saved ZIP (${zipCount} archive${zipCount > 1 ? 's' : ''}) — available for 1 hour.`
+                  : `Restored completed image batch (${s.results.length} items) — saved in cloud for 1 hour.`,
             },
           ]);
         } else {
@@ -686,7 +705,8 @@ function WorkspaceApp() {
           setVideoTargetFormats(s.targetFormats as VideoTargetFormat[]);
         }
         setVideoResults(s.results);
-        setVideoBatchTotalFiles(s.files.length);
+        setVideoSavedZips(s.savedZips ?? []);
+        setVideoBatchTotalFiles(s.files.length || s.results.length);
         setVideoProcessedCount(s.results.length);
         setVideoRetriesCount(s.retriesCount || 0);
         setVideoElapsedSeconds(s.elapsedSeconds || 0);
@@ -694,13 +714,17 @@ function WorkspaceApp() {
         if (s.status === 'completed') {
           setVideoFiles([]);
           startAutoCleanCountdown('video', vidRestored.remainingSeconds ?? R2_RETENTION_SECONDS);
+          const zipCount = s.savedZips?.length ?? 0;
           setVideoLogs((prev) => [
             ...prev,
             {
               id: `restore-vid-${Date.now()}`,
               timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
               level: 'info',
-              message: `Restored completed video batch (${s.results.length} items) — saved in cloud for 1 hour.`,
+              message:
+                zipCount > 0
+                  ? `Restored saved video ZIP (${zipCount} archive${zipCount > 1 ? 's' : ''}) — available for 1 hour.`
+                  : `Restored completed video batch (${s.results.length} items) — saved in cloud for 1 hour.`,
             },
           ]);
         } else {
@@ -808,7 +832,9 @@ function WorkspaceApp() {
       const myToken = uploadTokenRef.current[mode];
       pendingResumeRef.current[mode] = null;
       cancelAutoClean(mode);
-      void deleteR2PersistedSession(mode, prevSession?.sessionId);
+      if (mode === 'video') setVideoSavedZips([]);
+      else setSavedZips([]);
+      void deleteR2PersistedSession(mode, prevSession?.sessionId, prevSession?.rawSessionId);
       void clearModeMediaFromStorage(mode);
 
       const sessionId = startR2SessionForMode(mode) || createR2TempSessionId(mode);
@@ -847,6 +873,7 @@ function WorkspaceApp() {
       const session: R2PersistedSession = {
         version: 1,
         sessionId,
+        rawSessionId: sessionId,
         mode,
         folderName: name,
         status: 'idle',
@@ -854,6 +881,7 @@ function WorkspaceApp() {
         targetFormats: mode === 'video' ? videoTargetFormats : targetFormats,
         files: metaFiles,
         results: [],
+        savedZips: [],
         retriesCount: 0,
         elapsedSeconds: 0,
         createdAt: Date.now(),
@@ -1079,10 +1107,100 @@ function WorkspaceApp() {
     }
   };
 
+  const purgeRawUploadedFilesAfterExport = useCallback(
+    async (mode: WorkspaceMode, rawSessionId?: string) => {
+      uploadTokenRef.current[mode] += 1;
+      setUploadProgressByMode((prev) => ({ ...prev, [mode]: null }));
+      await waitForSessionUploads(mode);
+      if (rawSessionId) {
+        await cleanupR2TempSession(rawSessionId);
+      }
+      clearInMemoryMediaForMode(mode, rawSessionId);
+      if (mode === 'video') {
+        setVideoFiles([]);
+        setVideoResults((prev) => prev.map((r) => ({ ...r, mediaStorageId: undefined })));
+      } else {
+        setFiles([]);
+        setResults((prev) => prev.map((r) => ({ ...r, mediaStorageId: undefined })));
+      }
+    },
+    []
+  );
+
+  const handleDownloadSavedZip = useCallback(
+    async (zip: SavedR2ZipArchive) => {
+      if (isExporting) return;
+      setIsExporting(true);
+      setExportProgress({ done: 0, total: 0, currentFilename: `Downloading ${zip.filename}...` });
+      try {
+        const downloaded = await downloadFileFromR2TempSession({
+          sessionId: zip.sessionId,
+          key: zip.r2Key,
+          filename: zip.filename,
+          mimeType: 'application/zip',
+        });
+        if (!downloaded) {
+          throw new Error('Saved ZIP has expired or was removed from cloud storage.');
+        }
+        triggerBlobDownload(zip.filename, downloaded);
+        showToast(`Downloaded ${zip.filename} from cloud storage.`);
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : 'Failed to download saved ZIP.');
+      } finally {
+        setIsExporting(false);
+        setExportProgress(null);
+      }
+    },
+    [isExporting, showToast]
+  );
+
+  const handleDownloadAllSavedZips = useCallback(
+    async (mode: WorkspaceMode) => {
+      const list = mode === 'video' ? videoSavedZips : savedZips;
+      if (list.length === 0 || isExporting) return;
+      setIsExporting(true);
+      try {
+        for (let i = 0; i < list.length; i++) {
+          const zip = list[i];
+          setExportProgress({
+            done: i + 1,
+            total: list.length,
+            currentFilename: `Downloading ${zip.filename}...`,
+          });
+          const downloaded = await downloadFileFromR2TempSession({
+            sessionId: zip.sessionId,
+            key: zip.r2Key,
+            filename: zip.filename,
+            mimeType: 'application/zip',
+          });
+          if (!downloaded) {
+            throw new Error(`Saved ZIP "${zip.filename}" has expired or was deleted.`);
+          }
+          triggerBlobDownload(zip.filename, downloaded);
+          if (i < list.length - 1) {
+            await new Promise((r) => setTimeout(r, 350));
+          }
+        }
+        showToast(
+          list.length > 1
+            ? `Downloaded all ${list.length} saved ZIP parts.`
+            : `Downloaded ${list[0].filename} from cloud storage.`
+        );
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : 'Failed to download saved ZIP.');
+      } finally {
+        setIsExporting(false);
+        setExportProgress(null);
+      }
+    },
+    [isExporting, savedZips, showToast, videoSavedZips]
+  );
+
   const handleDownloadCsvsForMode = async (
     mode: WorkspaceMode,
     itemsToExport?: ExtractedMetadataItem[],
-    durationOverride?: number
+    durationOverride?: number,
+    options?: { keepRawOnFailed?: boolean }
   ) => {
     const isVideo = mode === 'video';
     const exportItems = itemsToExport ?? (isVideo ? videoResults : results);
@@ -1095,6 +1213,13 @@ function WorkspaceApp() {
     if (exportItems.length === 0 || platforms.length === 0 || formats.length === 0 || isExporting) {
       return;
     }
+
+    const hasRawMedia = exportItems.some((item) => Boolean(item.mediaStorageId));
+    const currentSess = r2SessionRef.current[mode];
+    const rawSessionId = currentSess?.rawSessionId || currentSess?.sessionId;
+    const shouldSaveZipToR2 = hasRawMedia;
+    const exportSessionId = shouldSaveZipToR2 ? createR2ExportSessionId(mode) : '';
+    const uploadedZips: SavedR2ZipArchive[] = [];
 
     setIsExporting(true);
     setExportProgress(null);
@@ -1111,8 +1236,93 @@ function WorkspaceApp() {
           onProgress: (done, total, currentFilename) => {
             setExportProgress({ done, total, currentFilename });
           },
+          onZipGenerated: shouldSaveZipToR2
+            ? async ({ filename, blob, partIndex }) => {
+                setExportProgress({
+                  done: 0,
+                  total: 0,
+                  currentFilename: `Saving ${filename} to cloud (1h)...`,
+                });
+                const zipFile = new File([blob], filename, { type: 'application/zip' });
+                const ref = await uploadFileToR2TempSession(
+                  exportSessionId,
+                  `zip_${partIndex}_${filename}`,
+                  zipFile
+                );
+                if (ref) {
+                  uploadedZips.push({
+                    id: `zip_${exportSessionId}_${partIndex}`,
+                    filename,
+                    size: blob.size,
+                    sessionId: exportSessionId,
+                    r2Key: ref.key,
+                    createdAt: Date.now(),
+                  });
+                }
+              }
+            : undefined,
         }
       );
+
+      if (shouldSaveZipToR2 && uploadedZips.length > 0 && !options?.keepRawOnFailed) {
+        const completedAt = Date.now();
+        const cleanedResults = exportItems.map((r) => ({ ...r, mediaStorageId: undefined }));
+        const nextSession: R2PersistedSession = {
+          version: 1,
+          sessionId: exportSessionId,
+          rawSessionId: undefined,
+          mode,
+          folderName: folder || currentSess?.folderName || 'Batch',
+          status: 'completed',
+          selectedPlatforms: platforms,
+          targetFormats: formats,
+          files: [],
+          results: cleanedResults,
+          savedZips: uploadedZips,
+          retriesCount: currentSess?.retriesCount ?? (isVideo ? videoRetriesCount : retriesCount),
+          elapsedSeconds: durationSec,
+          createdAt: currentSess?.createdAt ?? completedAt,
+          updatedAt: completedAt,
+          completedAt,
+          expiresAt: completedAt + R2_RETENTION_MS,
+        };
+
+        r2SessionRef.current[mode] = nextSession;
+        setActiveR2SessionForMode(mode, exportSessionId);
+        if (isVideo) {
+          setVideoSavedZips(uploadedZips);
+          setVideoResults(cleanedResults);
+        } else {
+          setSavedZips(uploadedZips);
+          setResults(cleanedResults);
+        }
+        await syncSessionManifestToR2(nextSession, false);
+        await purgeRawUploadedFilesAfterExport(
+          mode,
+          rawSessionId && rawSessionId !== exportSessionId ? rawSessionId : undefined
+        );
+
+        const logMsg: LogEntry = {
+          id: `zip-saved-${Date.now()}`,
+          timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
+          level: 'success',
+          message: `Saved ${uploadedZips.map((z) => z.filename).join(', ')} on cloud for 1 hour; deleted uploaded source files.`,
+        };
+        if (isVideo) setVideoLogs((prev) => [...prev.slice(-149), logMsg]);
+        else setLogs((prev) => [...prev.slice(-149), logMsg]);
+      } else if (options?.keepRawOnFailed) {
+        const pausedAt = Date.now();
+        persistSessionUpdate(
+          mode,
+          {
+            status: 'idle',
+            results: exportItems,
+            savedZips: uploadedZips.length > 0 ? uploadedZips : currentSess?.savedZips,
+            expiresAt: pausedAt + R2_RETENTION_MS,
+          },
+          { force: true }
+        );
+      }
 
       const embeddedNote =
         outcome.embeddedMediaCount > 0
@@ -1120,9 +1330,11 @@ function WorkspaceApp() {
           : '';
 
       const summaryToast =
-        outcome.mode === 'folder'
-          ? `Downloaded ${outcome.fileCount} CSVs${embeddedNote} in ${outcome.downloadName}.`
-          : `Downloaded ${outcome.downloadName} to Downloads.`;
+        uploadedZips.length > 0
+          ? `Downloaded ${outcome.downloadName}${embeddedNote}. Saved ZIP on web for 1h & deleted uploaded source files.`
+          : outcome.mode === 'folder'
+            ? `Downloaded ${outcome.fileCount} CSVs${embeddedNote} in ${outcome.downloadName}.`
+            : `Downloaded ${outcome.downloadName} to Downloads.`;
 
       await finalizeExportRecord(
         mode,
@@ -1151,10 +1363,15 @@ function WorkspaceApp() {
     const folder = isVideo ? videoFolderName : folderName;
     const totalCount = isVideo ? videoFiles.length : files.length;
     const durationSec = isVideo ? videoElapsedSeconds : elapsedSeconds;
+    const hasFailed = (isVideo ? videoFailedFiles : failedFiles).length > 0;
 
     if (exportItems.length === 0 || platforms.length === 0 || formats.length === 0 || isExporting) {
       return;
     }
+
+    const currentSess = r2SessionRef.current[mode];
+    const rawSessionId = currentSess?.rawSessionId || currentSess?.sessionId;
+    const hasRawMedia = exportItems.some((item) => Boolean(item.mediaStorageId));
 
     setIsExporting(true);
     setExportProgress(null);
@@ -1174,9 +1391,21 @@ function WorkspaceApp() {
         }
       );
 
+      if (hasRawMedia && !hasFailed && rawSessionId) {
+        const cleanedResults = exportItems.map((r) => ({ ...r, mediaStorageId: undefined }));
+        if (isVideo) setVideoResults(cleanedResults);
+        else setResults(cleanedResults);
+        persistSessionUpdate(
+          mode,
+          { status: 'completed', files: [], results: cleanedResults },
+          { force: true }
+        );
+        await purgeRawUploadedFilesAfterExport(mode, rawSessionId);
+      }
+
       const summaryToast = `Saved ${outcome.fileCount} CSVs + ${outcome.embeddedMediaCount} ${
         isVideo ? 'videos' : 'images'
-      } directly to ${outcome.downloadName}`;
+      } directly to ${outcome.downloadName}${hasRawMedia && !hasFailed ? ' & deleted uploaded source files.' : ''}`;
 
       await finalizeExportRecord(
         mode,
@@ -1412,22 +1641,6 @@ function WorkspaceApp() {
         }
 
         if (!controller.signal.aborted) {
-          // Ensure every uploaded file has finished storing into R2 for the 1-hour retention window
-          await waitForSessionUploads(mode);
-          const completedAt = Date.now();
-          persistSessionUpdate(
-            mode,
-            {
-              status: 'completed',
-              results: finalResults,
-              retriesCount: baseRetries + outcome.retries,
-              elapsedSeconds: outcome.durationSeconds,
-              completedAt,
-              expiresAt: completedAt + R2_RETENTION_MS,
-            },
-            { force: true }
-          );
-
           if (outcome.failedFiles.length === 0) {
             if (isVideo) setVideoFiles([]);
             else setFiles([]);
@@ -1445,8 +1658,23 @@ function WorkspaceApp() {
           }
 
           if (finalResults.length > 0) {
-            await handleDownloadCsvsForMode(mode, finalResults, outcome.durationSeconds);
+            await handleDownloadCsvsForMode(mode, finalResults, outcome.durationSeconds, {
+              keepRawOnFailed: outcome.failedFiles.length > 0,
+            });
           } else {
+            const completedAt = Date.now();
+            persistSessionUpdate(
+              mode,
+              {
+                status: 'completed',
+                results: finalResults,
+                retriesCount: baseRetries + outcome.retries,
+                elapsedSeconds: outcome.durationSeconds,
+                completedAt,
+                expiresAt: completedAt + R2_RETENTION_MS,
+              },
+              { force: true }
+            );
             startAutoCleanCountdown(mode, R2_RETENTION_SECONDS);
           }
         } else {
@@ -1820,6 +2048,7 @@ function WorkspaceApp() {
           exportProgress={exportProgress}
           logs={isVideoView ? videoLogs : logs}
           results={activeResults}
+          savedZips={isVideoView ? videoSavedZips : savedZips}
           targetFormats={isVideoView ? videoTargetFormats : targetFormats}
           selectedPlatforms={isVideoView ? videoSelectedPlatforms : selectedPlatforms}
           recentBatches={recentBatches}
@@ -1890,6 +2119,8 @@ function WorkspaceApp() {
             }
           }}
           onDownloadCsvs={() => void handleDownloadCsvsForMode(workspaceMode)}
+          onDownloadSavedZip={(zip) => void handleDownloadSavedZip(zip)}
+          onDownloadAllSavedZips={() => void handleDownloadAllSavedZips(workspaceMode)}
           onSaveToFolder={() => void handleSaveToDiskFolderForMode(workspaceMode)}
           onRetryFailed={() =>
             void runBatchForMode(
@@ -1907,7 +2138,7 @@ function WorkspaceApp() {
           onClearSessionNow={() =>
             clearExportSessionData(
               workspaceMode,
-              `Deleted saved ${isVideoView ? 'videos' : 'images'} and cloud session.`
+              `Deleted saved ${isVideoView ? 'video' : 'image'} ZIP and cloud session.`
             )
           }
           onDeleteBatch={handleDeleteBatch}

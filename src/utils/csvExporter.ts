@@ -823,7 +823,7 @@ export function buildPlatformCsvContent(
   );
 }
 
-function triggerBlobDownload(filename: string, blob: Blob): void {
+export function triggerBlobDownload(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -838,9 +838,16 @@ function pauseMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export interface GeneratedZipPayload {
+  filename: string;
+  blob: Blob;
+  partIndex: number;
+}
+
 export interface DownloadExportOptions {
   includeEmbeddedMedia?: boolean;
   onProgress?: (done: number, total: number, currentFilename: string) => void;
+  onZipGenerated?: (payload: GeneratedZipPayload) => Promise<void> | void;
 }
 
 interface MediaExportTask {
@@ -1131,6 +1138,9 @@ export async function downloadSelectedPlatformCsvs(
       !hasSplitParts && isFinal ? `${safeBase}.zip` : `${safeBase}_part${partIndex}.zip`;
     const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
     triggerBlobDownload(zipFilename, zipBlob);
+    if (options?.onZipGenerated) {
+      await options.onZipGenerated({ filename: zipFilename, blob: zipBlob, partIndex });
+    }
 
     if (!isFinal) {
       hasSplitParts = true;
