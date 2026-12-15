@@ -32,7 +32,6 @@ import {
 import { FREE_PROVIDER_IDS, type ConnectedKey, type ProviderId } from './data/models';
 import {
   downloadSelectedPlatformCsvs,
-  saveExportDirectlyToFolder,
   makeSeoFilenameFromTitle,
   triggerBlobDownload,
   type ExtractedMetadataItem,
@@ -1375,81 +1374,6 @@ function WorkspaceApp() {
     }
   };
 
-  const handleSaveToDiskFolderForMode = async (mode: WorkspaceMode) => {
-    const isVideo = mode === 'video';
-    const exportItems = isVideo ? videoResults : results;
-    const platforms = isVideo ? videoSelectedPlatforms : selectedPlatforms;
-    const formats = isVideo ? videoTargetFormats : targetFormats;
-    const folder = isVideo ? videoFolderName : folderName;
-    const totalCount = isVideo ? videoFiles.length : files.length;
-    const durationSec = isVideo ? videoElapsedSeconds : elapsedSeconds;
-    const hasFailed = (isVideo ? videoFailedFiles : failedFiles).length > 0;
-
-    if (exportItems.length === 0 || platforms.length === 0 || formats.length === 0 || isExporting) {
-      return;
-    }
-
-    const currentSess = r2SessionRef.current[mode];
-    const rawSessionId = currentSess?.rawSessionId || currentSess?.sessionId;
-    const hasRawMedia = exportItems.some((item) => Boolean(item.mediaStorageId));
-
-    setIsExporting(true);
-    setExportProgress(null);
-
-    try {
-      const outcome = await saveExportDirectlyToFolder(
-        platforms,
-        exportItems,
-        formats,
-        folder,
-        mode,
-        {
-          includeEmbeddedMedia: true,
-          onProgress: (done, total, currentFilename) => {
-            setExportProgress({ done, total, currentFilename });
-          },
-        }
-      );
-
-      if (hasRawMedia && !hasFailed && rawSessionId) {
-        const cleanedResults = exportItems.map((r) => ({ ...r, mediaStorageId: undefined }));
-        if (isVideo) setVideoResults(cleanedResults);
-        else setResults(cleanedResults);
-        persistSessionUpdate(
-          mode,
-          { status: 'completed', files: [], results: cleanedResults },
-          { force: true }
-        );
-        await purgeRawUploadedFilesAfterExport(mode, rawSessionId);
-      }
-
-      const summaryToast = `Saved ${outcome.fileCount} CSVs + ${outcome.embeddedMediaCount} ${
-        isVideo ? 'videos' : 'images'
-      } directly to ${outcome.downloadName}${hasRawMedia && !hasFailed ? ' & deleted uploaded source files.' : ''}`;
-
-      await finalizeExportRecord(
-        mode,
-        exportItems,
-        platforms,
-        formats,
-        folder,
-        totalCount,
-        durationSec,
-        summaryToast
-      );
-    } catch (err: unknown) {
-      if ((err as { name?: string })?.name === 'AbortError') {
-        showToast('Folder selection cancelled.');
-      } else {
-        const msg = err instanceof Error ? err.message : 'Direct folder save failed.';
-        showToast(msg);
-      }
-    } finally {
-      setIsExporting(false);
-      setExportProgress(null);
-    }
-  };
-
   const handleRenameAllFromTitles = (mode: WorkspaceMode) => {
     const updater = (prev: ExtractedMetadataItem[]) => {
       const seen = new Set<string>();
@@ -2163,7 +2087,6 @@ function WorkspaceApp() {
           onDownloadCsvs={() => void handleDownloadCsvsForMode(workspaceMode)}
           onDownloadSavedZip={(zip) => void handleDownloadSavedZip(zip)}
           onDownloadAllSavedZips={() => void handleDownloadAllSavedZips(workspaceMode)}
-          onSaveToFolder={() => void handleSaveToDiskFolderForMode(workspaceMode)}
           onRetryFailed={() =>
             void runBatchForMode(
               workspaceMode,

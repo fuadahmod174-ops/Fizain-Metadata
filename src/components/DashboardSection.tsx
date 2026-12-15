@@ -9,11 +9,9 @@ import {
   RotateCcw,
   AlertTriangle,
   Sparkles,
-  FolderOutput,
 } from 'lucide-react';
 import {
   resolveCsvFilename,
-  supportsDirectoryPickerSave,
   type ExtractedMetadataItem,
   type StockPlatformId,
 } from '../utils/csvExporter';
@@ -55,7 +53,6 @@ interface DashboardSectionProps {
   onDownloadCsvs: () => void;
   onDownloadSavedZip: (zip: SavedR2ZipArchive) => void;
   onDownloadAllSavedZips: () => void;
-  onSaveToFolder?: () => void;
   onRetryFailed: () => void;
   onClearSessionNow: () => void;
   onDeleteBatch: (batchId: string) => void;
@@ -89,7 +86,6 @@ export function DashboardSection({
   onDownloadCsvs,
   onDownloadSavedZip,
   onDownloadAllSavedZips,
-  onSaveToFolder,
   onRetryFailed,
   onClearSessionNow,
   onDeleteBatch,
@@ -191,24 +187,6 @@ export function DashboardSection({
                     : `${autoCleanSeconds}s`}{' '}
                   · Delete
                 </span>
-              </button>
-            )}
-
-            {supportsDirectoryPickerSave() && hasStoredMedia && onSaveToFolder && (
-              <button
-                type="button"
-                disabled={
-                  isExporting ||
-                  results.length === 0 ||
-                  selectedPlatforms.length === 0 ||
-                  targetFormats.length === 0
-                }
-                onClick={onSaveToFolder}
-                title="Write all CSVs and embedded files directly into a chosen disk folder (recommended for 1,000+ files or multi-GB videos)"
-                className="btn-3d-dark py-2 px-3 rounded-lg text-xs font-semibold text-zinc-100 hover:text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
-              >
-                <FolderOutput className="w-3.5 h-3.5 text-red-400" />
-                <span>Save to Folder</span>
               </button>
             )}
 
