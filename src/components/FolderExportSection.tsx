@@ -6,6 +6,7 @@ import {
 } from '../utils/csvExporter';
 import {
   extractFolderName,
+  isBrowserPreviewableImage,
   normalizeSelectedFiles,
   readDroppedItems,
   type DetectedImageFile,
@@ -73,24 +74,29 @@ export function FolderExportSection({
   const [isDragging, setIsDragging] = useState(false);
   const [previewLimit, setPreviewLimit] = useState(120);
 
-  // Create lightweight preview URLs for detected files and revoke them automatically when files clear or unmount
+  // Create lightweight preview URLs only for browser-renderable images (up to previewLimit)
   const previews = useMemo(() => {
     return files.slice(0, previewLimit).map((item) => {
       const slashIdx = item.relativePath.lastIndexOf('/');
       const folderPart = slashIdx > 0 ? item.relativePath.slice(0, slashIdx) : '';
+      const canPreview = isBrowserPreviewableImage(item.file.name);
+      const ext = (item.file.name.split('.').pop() || 'FILE').toUpperCase().slice(0, 5);
       return {
         relativePath: item.relativePath,
         folderPart,
         name: item.file.name,
+        ext,
         size: formatBytes(item.file.size),
-        url: URL.createObjectURL(item.file),
+        url: canPreview ? URL.createObjectURL(item.file) : '',
       };
     });
   }, [files, previewLimit]);
 
   useEffect(() => {
     return () => {
-      previews.forEach((p) => URL.revokeObjectURL(p.url));
+      previews.forEach((p) => {
+        if (p.url) URL.revokeObjectURL(p.url);
+      });
     };
   }, [previews]);
 
@@ -233,12 +239,18 @@ export function FolderExportSection({
                     className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px]"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <img
-                        src={item.url}
-                        alt={item.name}
-                        loading="lazy"
-                        className="w-7 h-7 rounded object-cover border border-white/10 shrink-0 bg-zinc-900"
-                      />
+                      {item.url ? (
+                        <img
+                          src={item.url}
+                          alt={item.name}
+                          loading="lazy"
+                          className="w-7 h-7 rounded object-cover border border-white/10 shrink-0 bg-zinc-900"
+                        />
+                      ) : (
+                        <span className="w-7 h-7 rounded border border-red-500/25 bg-red-950/30 text-red-300 font-mono text-[9px] font-bold flex items-center justify-center shrink-0">
+                          {item.ext}
+                        </span>
+                      )}
                       <div className="min-w-0">
                         <p className="font-mono text-zinc-100 truncate" title={item.name}>
                           {item.name}
@@ -257,7 +269,7 @@ export function FolderExportSection({
                 ))}
                 {files.length > previews.length && (
                   <div className="px-2 py-1.5 text-[11px] text-zinc-400 flex items-center justify-between font-mono">
-                    <span>+{files.length - previews.length} more images queued</span>
+                    <span>+{files.length - previews.length} more files queued</span>
                     <button
                       type="button"
                       onClick={() => setPreviewLimit((n) => n + 200)}
@@ -275,7 +287,6 @@ export function FolderExportSection({
             ref={folderInputRef}
             type="file"
             multiple
-            accept="image/*"
             {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
             onChange={handleFolderChange}
             className="hidden"
@@ -284,7 +295,6 @@ export function FolderExportSection({
             ref={filesInputRef}
             type="file"
             multiple
-            accept="image/*"
             onChange={handleFilesChange}
             className="hidden"
           />

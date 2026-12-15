@@ -42,9 +42,6 @@ export const VIDEO_FORMAT_OPTIONS: Array<{ id: VideoTargetFormat; label: string 
   { id: 'zip', label: '.zip' },
 ];
 
-const VIDEO_ACCEPT =
-  'video/*,.mp4,.mov,.webm,.m4v,.mkv,.avi,.ogv,.3gp,.3g2,.flv,.wmv,.mpeg,.mpg,.mts,.m2ts,.ts,.vob';
-
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
@@ -282,7 +279,6 @@ export function VideoExportSection({
             ref={folderInputRef}
             type="file"
             multiple
-            accept={VIDEO_ACCEPT}
             {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
             onChange={handleFolderChange}
             className="hidden"
@@ -291,7 +287,6 @@ export function VideoExportSection({
             ref={filesInputRef}
             type="file"
             multiple
-            accept={VIDEO_ACCEPT}
             onChange={handleFilesChange}
             className="hidden"
           />

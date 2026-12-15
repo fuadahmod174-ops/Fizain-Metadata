@@ -1,6 +1,6 @@
 {
   "name": "CrimsonStock AI",
   "description": "High-speed multi-model AI stock metadata generator and CSV exporter for Adobe Stock, Shutterstock, iStock, Freepik, and vector contributors.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

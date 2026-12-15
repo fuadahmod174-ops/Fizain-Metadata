@@ -1,10 +1,37 @@
 import express from 'express';
+import http from 'http';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, LiveServerMessage, Modality, ThinkingLevel, Type } from '@google/genai';
+import { WebSocketServer, type WebSocket } from 'ws';
 
 dotenv.config();
+
+const serverGeminiKey = process.env.GEMINI_API_KEY?.trim() || '';
+const ai = serverGeminiKey
+  ? new GoogleGenAI({
+      apiKey: serverGeminiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    })
+  : null;
+
+// Dedicated v1beta clients required for TTS speechConfig/speechMetadata and Live API BidiGenerateContent
+const ttsAi = serverGeminiKey
+  ? new GoogleGenAI({
+      apiKey: serverGeminiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    })
+  : null;
+
+const liveAi = serverGeminiKey
+  ? new GoogleGenAI({
+      apiKey: serverGeminiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    })
+  : null;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1005,6 +1032,186 @@ app.post('/api/test-key', async (req, res) => {
   }
 });
 
+const ALLOWED_DEEP_VOICES = new Set(['Charon', 'Fenrir', 'Orus', 'Puck', 'Kore', 'Zephyr']);
+
+app.post('/api/ai/tts', async (req, res) => {
+  try {
+    if (!ttsAi) {
+      return res.status(503).json({
+        error: 'Server Gemini API key is not configured for voice synthesis.',
+      });
+    }
+    const { text, voiceName = 'Charon', style } = (req.body ?? {}) as {
+      text?: string;
+      voiceName?: string;
+      style?: string;
+    };
+    const cleanText = typeof text === 'string' ? text.trim().slice(0, 1200) : '';
+    if (!cleanText) {
+      return res.status(400).json({ error: 'Missing text to speak.' });
+    }
+    const safeVoice = ALLOWED_DEEP_VOICES.has(String(voiceName)) ? String(voiceName) : 'Charon';
+    const safeStyle =
+      typeof style === 'string' && style.trim()
+        ? style.trim().slice(0, 240)
+        : 'Deep, calm, authoritative baritone narrator speaking clearly at a steady pace';
+
+    const response = await ttsAi.models.generateContent({
+      model: 'gemini-3.8-flash-lite-tts',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: cleanText,
+              speechMetadata: { style: safeStyle },
+            } as unknown as { text: string },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: safeVoice },
+          },
+        },
+      },
+    });
+
+    const audioBase64 = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if (!audioBase64) {
+      return res.status(502).json({ error: 'Gemini TTS returned no audio data.' });
+    }
+    return res.json({
+      audioBase64,
+      mimeType: 'audio/wav',
+      voiceName: safeVoice,
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ error: message.slice(0, 240) });
+  }
+});
+
+app.post('/api/ai/chat', async (req, res) => {
+  try {
+    if (!ai) {
+      return res.status(503).json({ error: 'Server Gemini API key is not configured.' });
+    }
+    const {
+      message,
+      history = [],
+      model = 'gemini-4-hydrogen',
+      systemInstruction,
+      workspaceContext,
+    } = (req.body ?? {}) as {
+      message?: string;
+      history?: Array<{ role: 'user' | 'model'; text: string }>;
+      model?: string;
+      systemInstruction?: string;
+      workspaceContext?: string;
+    };
+
+    const userText = typeof message === 'string' ? message.trim() : '';
+    if (!userText) {
+      return res.status(400).json({ error: 'Message cannot be empty.' });
+    }
+
+    const selectedModel =
+      model === 'gemini-3.5-flash-lite' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+
+    const sanitizedHistory = Array.isArray(history)
+      ? history
+          .filter(
+            (item) =>
+              item &&
+              (item.role === 'user' || item.role === 'model') &&
+              typeof item.text === 'string' &&
+              item.text.trim().length > 0
+          )
+          .slice(-24)
+          .map((item) => ({
+            role: item.role,
+            parts: [{ text: item.text.trim().slice(0, 4000) }],
+          }))
+      : [];
+
+    const baseInstruction =
+      typeof systemInstruction === 'string' && systemInstruction.trim()
+        ? systemInstruction.trim().slice(0, 2000)
+        : 'You are the Fizain Metadata AI Specialist. Help stock contributors with SEO titles, keywords, category rules, AI-signature removal, 5-star EXIF embedding, and batch troubleshooting cleanly and concisely.';
+
+    const fullInstruction =
+      typeof workspaceContext === 'string' && workspaceContext.trim()
+        ? `${baseInstruction}\n\nCurrent live workspace status:\n${workspaceContext.trim().slice(0, 1200)}`
+        : baseInstruction;
+
+    const chat = ai.chats.create({
+      model: selectedModel,
+      history: sanitizedHistory,
+      config: {
+        systemInstruction: fullInstruction,
+        ...(selectedModel === 'gemini-4-hydrogen'
+          ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+          : {}),
+      },
+    });
+
+    const response = await chat.sendMessage({ message: userText.slice(0, 6000) });
+    return res.json({
+      reply: response.text || 'I could not generate a response for that prompt.',
+      modelUsed: selectedModel,
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ error: message.slice(0, 240) });
+  }
+});
+
+app.post('/api/ai/transcribe', async (req, res) => {
+  try {
+    if (!ai) {
+      return res.status(503).json({ error: 'Server Gemini API key is not configured.' });
+    }
+    const { audioBase64, mimeType = 'audio/mp3', prompt } = (req.body ?? {}) as {
+      audioBase64?: string;
+      mimeType?: string;
+      prompt?: string;
+    };
+    if (!audioBase64 || typeof audioBase64 !== 'string') {
+      return res.status(400).json({ error: 'Missing base64 audio payload.' });
+    }
+    const instruction =
+      typeof prompt === 'string' && prompt.trim()
+        ? prompt.trim().slice(0, 300)
+        : 'Transcribe this audio clearly and accurately. Return only the spoken transcript.';
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.5-transcribe',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: typeof mimeType === 'string' ? mimeType : 'audio/mp3',
+              data: audioBase64,
+            },
+          },
+          { text: instruction },
+        ],
+      },
+    });
+
+    return res.json({
+      transcript: response.text || '',
+      modelUsed: 'gemini-3.5-transcribe',
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ error: message.slice(0, 240) });
+  }
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -1021,7 +1228,207 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  const liveVoiceWss = new WebSocketServer({ noServer: true });
+  const transcribeLiveWss = new WebSocketServer({ noServer: true });
+
+  const safeWsSend = (ws: WebSocket, payload: unknown) => {
+    if (ws.readyState === ws.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  };
+
+  liveVoiceWss.on('connection', async (clientWs, req) => {
+    if (!liveAi) {
+      safeWsSend(clientWs, { error: 'Server Gemini API key is not configured for Live API.' });
+      clientWs.close();
+      return;
+    }
+
+    const reqUrl = new URL(req.url || '/ws/live-voice', 'http://localhost');
+    const requestedVoice = reqUrl.searchParams.get('voice') || 'Charon';
+    const voiceName = ALLOWED_DEEP_VOICES.has(requestedVoice) ? requestedVoice : 'Charon';
+    const initialContext = reqUrl.searchParams.get('context') || '';
+
+    let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+    try {
+      session = await liveAi.live.connect({
+        model: 'gemini-4-live',
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: { prebuiltVoiceConfig: { voiceName } },
+          },
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          systemInstruction:
+            `You are the Fizain Metadata Live AI Guide speaking with a calm, deep, reassuring studio voice. ` +
+            `Explain clearly how the app analyzes media frames, removes AI signatures, embeds 5-star EXIF metadata, ` +
+            `auto-retries until every file finishes, and builds stock CSVs in one folder. Keep spoken replies concise and helpful.` +
+            (initialContext ? `\nLive workspace status: ${initialContext.slice(0, 800)}` : ''),
+        },
+        callbacks: {
+          onmessage: (message: LiveServerMessage) => {
+            const content = message.serverContent;
+            if (content?.inputTranscription?.text) {
+              safeWsSend(clientWs, { inputTranscript: content.inputTranscription.text });
+            }
+            if (content?.outputTranscription?.text) {
+              safeWsSend(clientWs, { outputTranscript: content.outputTranscription.text });
+            }
+            for (const part of content?.modelTurn?.parts ?? []) {
+              if (part.inlineData?.data) {
+                safeWsSend(clientWs, { audio: part.inlineData.data });
+              }
+            }
+            if (content?.interrupted) {
+              safeWsSend(clientWs, { interrupted: true });
+            }
+            if (content?.turnComplete) {
+              safeWsSend(clientWs, { turnComplete: true });
+            }
+          },
+          onerror: (err: unknown) => {
+            const msg = err instanceof Error ? err.message : 'Live voice session error';
+            safeWsSend(clientWs, { error: msg });
+          },
+          onclose: () => {
+            safeWsSend(clientWs, { closed: true });
+          },
+        },
+      });
+      safeWsSend(clientWs, { ready: true, voiceName });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      safeWsSend(clientWs, { error: msg.slice(0, 240) });
+      clientWs.close();
+      return;
+    }
+
+    clientWs.on('message', (raw) => {
+      if (!session) return;
+      try {
+        const msg = JSON.parse(raw.toString()) as {
+          audio?: string;
+          text?: string;
+          context?: string;
+        };
+        if (msg.audio) {
+          session.sendRealtimeInput({
+            audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
+          });
+        }
+        if (msg.text) {
+          session.sendRealtimeInput({ text: msg.text });
+        }
+        if (msg.context) {
+          session.sendContextUpdate({
+            systemInstruction:
+              `You are the Fizain Metadata Live AI Guide speaking with a calm, deep, reassuring studio voice. ` +
+              `Live workspace status: ${msg.context.slice(0, 800)}`,
+          });
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    });
+
+    clientWs.on('close', () => {
+      try {
+        session?.close();
+      } catch {
+        // ignore close errors
+      }
+      session = null;
+    });
+  });
+
+  transcribeLiveWss.on('connection', async (clientWs) => {
+    if (!liveAi) {
+      safeWsSend(clientWs, { error: 'Server Gemini API key is not configured for Live Transcription.' });
+      clientWs.close();
+      return;
+    }
+
+    let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+    try {
+      session = await liveAi.live.connect({
+        model: 'gemini-3.5-transcribe-live',
+        config: {
+          responseModalities: [Modality.TEXT],
+          inputAudioTranscription: {
+            languageCodes: [],
+          },
+        },
+        callbacks: {
+          onmessage: (message: LiveServerMessage) => {
+            const content = message.serverContent;
+            if (content?.interimInputTranscription?.text) {
+              safeWsSend(clientWs, {
+                interimTranscript: content.interimInputTranscription.text,
+              });
+            }
+            if (content?.inputTranscription?.text) {
+              safeWsSend(clientWs, {
+                transcript: content.inputTranscription.text,
+              });
+            }
+          },
+          onerror: (err: unknown) => {
+            const msg = err instanceof Error ? err.message : 'Live transcription error';
+            safeWsSend(clientWs, { error: msg });
+          },
+          onclose: () => {
+            safeWsSend(clientWs, { closed: true });
+          },
+        },
+      });
+      safeWsSend(clientWs, { ready: true });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      safeWsSend(clientWs, { error: msg.slice(0, 240) });
+      clientWs.close();
+      return;
+    }
+
+    clientWs.on('message', (raw) => {
+      if (!session) return;
+      try {
+        const msg = JSON.parse(raw.toString()) as { audio?: string };
+        if (msg.audio) {
+          session.sendRealtimeInput({
+            audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
+          });
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    });
+
+    clientWs.on('close', () => {
+      try {
+        session?.close();
+      } catch {
+        // ignore close errors
+      }
+      session = null;
+    });
+  });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    const pathname = new URL(request.url || '/', 'http://localhost').pathname;
+    if (pathname === '/ws/live-voice') {
+      liveVoiceWss.handleUpgrade(request, socket, head, (ws) => {
+        liveVoiceWss.emit('connection', ws, request);
+      });
+    } else if (pathname === '/ws/transcribe-live') {
+      transcribeLiveWss.handleUpgrade(request, socket, head, (ws) => {
+        transcribeLiveWss.emit('connection', ws, request);
+      });
+    }
+  });
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 }

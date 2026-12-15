@@ -1,4 +1,11 @@
-const SUPPORTED_EXTENSIONS = new Set([
+const IGNORED_SYSTEM_FILES = new Set([
+  '.ds_store',
+  'thumbs.db',
+  'desktop.ini',
+  '.localized',
+]);
+
+const BROWSER_PREVIEWABLE_IMAGE_EXTENSIONS = new Set([
   'jpg',
   'jpeg',
   'png',
@@ -6,10 +13,14 @@ const SUPPORTED_EXTENSIONS = new Set([
   'gif',
   'bmp',
   'avif',
-  'tif',
-  'tiff',
   'svg',
+  'ico',
 ]);
+
+export function isBrowserPreviewableImage(filename: string): boolean {
+  const ext = filename.split('.').pop()?.toLowerCase() || '';
+  return BROWSER_PREVIEWABLE_IMAGE_EXTENSIONS.has(ext);
+}
 
 export interface DetectedImageFile {
   file: File;
@@ -17,14 +28,12 @@ export interface DetectedImageFile {
 }
 
 export function isSupportedImageFile(file: File): boolean {
-  const ext = file.name.split('.').pop()?.toLowerCase() || '';
-  if (SUPPORTED_EXTENSIONS.has(ext)) {
-    return true;
+  const name = file.name || '';
+  const lower = name.toLowerCase();
+  if (!name || IGNORED_SYSTEM_FILES.has(lower) || name.startsWith('._')) {
+    return false;
   }
-  if (file.type && file.type.startsWith('image/')) {
-    return true;
-  }
-  return false;
+  return true;
 }
 
 export function getRelativePath(file: File): string {
@@ -38,7 +47,7 @@ export function extractFolderName(items: DetectedImageFile[]): string {
       return item.relativePath.split('/')[0];
     }
   }
-  return `Batch (${items.length} images)`;
+  return `Batch (${items.length} files)`;
 }
 
 export function normalizeSelectedFiles(rawFiles: File[]): DetectedImageFile[] {
@@ -54,7 +63,7 @@ export function normalizeSelectedFiles(rawFiles: File[]): DetectedImageFile[] {
 export async function readDroppedFilesByPredicate(
   dataTransfer: DataTransfer,
   predicate: (file: File) => boolean,
-  fallbackNoun = 'images'
+  fallbackNoun = 'files'
 ): Promise<{ files: DetectedImageFile[]; folderName: string }> {
   const items = Array.from(dataTransfer.items || []);
   const collected: DetectedImageFile[] = [];
@@ -135,10 +144,10 @@ export async function readDroppedFilesByPredicate(
 export async function readDroppedItems(
   dataTransfer: DataTransfer
 ): Promise<{ files: DetectedImageFile[]; folderName: string }> {
-  return readDroppedFilesByPredicate(dataTransfer, isSupportedImageFile, 'images');
+  return readDroppedFilesByPredicate(dataTransfer, isSupportedImageFile, 'files');
 }
 
-function loadImageElement(file: File): Promise<HTMLImageElement> {
+function loadImageElement(file: Blob, filename: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
@@ -148,7 +157,7 @@ function loadImageElement(file: File): Promise<HTMLImageElement> {
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      reject(new Error(`Unable to decode ${file.name}`));
+      reject(new Error(`Unable to decode ${filename}`));
     };
     img.src = url;
   });
@@ -169,14 +178,11 @@ function encodeNormalizedJpeg(
   if (longest > maxDim) {
     scale = maxDim / longest;
   } else if (longest < 128) {
-    // Upscale tiny icons/thumbnails so vision encoders can read details clearly
     scale = Math.min(8, 256 / longest);
   }
 
   const drawW = Math.max(1, Math.round(safeW * scale));
   const drawH = Math.max(1, Math.round(safeH * scale));
-
-  // Ensure both dimensions are >= 64px (many vision models reject < 28px strips/icons)
   const canvasW = Math.max(64, drawW);
   const canvasH = Math.max(64, drawH);
 
@@ -206,10 +212,77 @@ function encodeNormalizedJpeg(
 }
 
 /**
- * Normalizes any image dimension or file size into a compact, vision-API-compatible JPEG:
- * - Handles huge multi-megapixel files, tiny icons (< 64px), and ultra-wide banners
- * - Enforces <= ~1.8MB base64 payload so all providers upload & decode fast
- * - Immediately closes decoded bitmaps and clears canvas buffers to keep memory flat
+ * Scans up to the first 6 MB of RAW / PSD / EPS / AI / PDF / TIFF files
+ * for an embedded JPEG preview thumbnail so AI vision models still see the real artwork.
+ */
+async function extractEmbeddedJpegPreview(file: File): Promise<Blob | null> {
+  try {
+    const sliceBytes = new Uint8Array(await file.slice(0, Math.min(file.size, 6 * 1024 * 1024)).arrayBuffer());
+    for (let i = 0; i < sliceBytes.length - 4; i++) {
+      if (sliceBytes[i] === 0xff && sliceBytes[i + 1] === 0xd8 && sliceBytes[i + 2] === 0xff) {
+        // Look ahead for matching EOI marker
+        for (let j = i + 4096; j < sliceBytes.length - 1; j++) {
+          if (sliceBytes[j] === 0xff && sliceBytes[j + 1] === 0xd9) {
+            const candidate = new Blob([sliceBytes.subarray(i, j + 2)], { type: 'image/jpeg' });
+            try {
+              const bmp = await createImageBitmap(candidate);
+              const valid = bmp.width >= 64 && bmp.height >= 64;
+              bmp.close();
+              if (valid) return candidate;
+            } catch {
+              // continue scanning
+            }
+            break;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore scan errors
+  }
+  return null;
+}
+
+export function renderFallbackDescriptorJpeg(file: File, kindLabel: string): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = 420;
+  canvas.height = 240;
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    ctx.fillStyle = '#0f1014';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(12, 12, canvas.width - 24, canvas.height - 24);
+
+    const ext = (file.name.split('.').pop() || 'FILE').toUpperCase();
+    const stem = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+
+    ctx.fillStyle = '#ef4444';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText(`${kindLabel} (${ext})`, 28, 60);
+
+    ctx.fillStyle = '#f4f4f5';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.fillText(stem.slice(0, 38) || file.name.slice(0, 38), 28, 118);
+
+    ctx.fillStyle = '#a1a1aa';
+    ctx.font = '14px monospace';
+    ctx.fillText(`File: ${file.name.slice(0, 44)}`, 28, 162);
+    ctx.fillText(`Size: ${Math.max(1, Math.round(file.size / 1024))} KB`, 28, 190);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+    return dataUrl.split(',')[1] || '';
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/**
+ * Normalizes any image, vector, RAW, PSD, PDF, or design file into a compact JPEG for AI analysis.
+ * Never drops non-browser formats: falls back to embedded JPEG preview extraction or descriptor visual.
  */
 export async function compressImageForAI(file: File): Promise<{ base64: string; mimeType: string }> {
   const MAX_BASE64_CHARS = 1_800_000;
@@ -227,10 +300,21 @@ export async function compressImageForAI(file: File): Promise<{ base64: string; 
       srcW = bitmap.width || 1024;
       srcH = bitmap.height || 1024;
     } catch {
-      imgEl = await loadImageElement(file);
-      source = imgEl;
-      srcW = imgEl.naturalWidth || imgEl.width || 1024;
-      srcH = imgEl.naturalHeight || imgEl.height || 1024;
+      try {
+        imgEl = await loadImageElement(file, file.name);
+        source = imgEl;
+        srcW = imgEl.naturalWidth || imgEl.width || 1024;
+        srcH = imgEl.naturalHeight || imgEl.height || 1024;
+      } catch {
+        const embeddedPreview = await extractEmbeddedJpegPreview(file);
+        if (!embeddedPreview) {
+          throw new Error('No native or embedded preview');
+        }
+        bitmap = await createImageBitmap(embeddedPreview);
+        source = bitmap;
+        srcW = bitmap.width || 640;
+        srcH = bitmap.height || 480;
+      }
     }
 
     const passes: Array<{ maxDim: number; quality: number }> = [
@@ -249,28 +333,8 @@ export async function compressImageForAI(file: File): Promise<{ base64: string; 
     if (finalBase64.length > 0) {
       return { base64: finalBase64, mimeType: 'image/jpeg' };
     }
-    throw new Error(`Empty image output for ${file.name}`);
-  } catch (decodeErr) {
-    // Only pass raw bytes when browser cannot decode (e.g. non-Safari TIFF) AND file is within provider payload limits
-    if (file.size <= 3 * 1024 * 1024) {
-      const buffer = await file.arrayBuffer();
-      const bytes = new Uint8Array(buffer);
-      let binary = '';
-      const chunkSize = 0x8000;
-      for (let i = 0; i < bytes.length; i += chunkSize) {
-        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-      }
-      return {
-        base64: btoa(binary),
-        mimeType: file.type || 'image/jpeg',
-      };
-    }
-    const ext = file.name.split('.').pop()?.toUpperCase() || 'image';
-    throw new Error(
-      decodeErr instanceof Error
-        ? `${decodeErr.message} (oversized ${ext} could not be resized in browser)`
-        : `Oversized ${ext} image could not be decoded in browser`
-    );
+  } catch {
+    // Non-raster / vector / RAW / archive fallback so NO file is ever skipped
   } finally {
     if (bitmap) {
       bitmap.close();
@@ -279,4 +343,10 @@ export async function compressImageForAI(file: File): Promise<{ base64: string; 
       imgEl.src = '';
     }
   }
+
+  const descriptorBase64 = renderFallbackDescriptorJpeg(file, 'STOCK ASSET');
+  if (descriptorBase64) {
+    return { base64: descriptorBase64, mimeType: 'image/jpeg' };
+  }
+  throw new Error(`Unable to prepare preview for ${file.name}`);
 }

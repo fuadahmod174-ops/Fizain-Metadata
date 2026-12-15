@@ -1,0 +1,267 @@
+const R2_CONFIG_KEY = 'fizain_r2_temp_storage_v1';
+
+export interface R2StorageConfig {
+  enabled: boolean;
+  workerUrl: string;
+  authToken: string;
+}
+
+export interface R2StoredObjectRef {
+  sessionId: string;
+  key: string;
+  filename: string;
+  mimeType: string;
+}
+
+const DEFAULT_CONFIG: R2StorageConfig = {
+  enabled: false,
+  workerUrl: '',
+  authToken: '',
+};
+
+const MULTIPART_THRESHOLD_BYTES = 75 * 1024 * 1024; // 75 MB
+const MULTIPART_CHUNK_BYTES = 40 * 1024 * 1024; // 40 MB chunks (safely under Cloudflare Worker 100MB limit)
+
+export function loadR2StorageConfig(): R2StorageConfig {
+  try {
+    const raw = localStorage.getItem(R2_CONFIG_KEY);
+    if (!raw) return DEFAULT_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<R2StorageConfig>;
+    return {
+      enabled: Boolean(parsed.enabled && parsed.workerUrl?.trim()),
+      workerUrl: normalizeWorkerUrl(parsed.workerUrl || ''),
+      authToken: String(parsed.authToken || ''),
+    };
+  } catch {
+    return DEFAULT_CONFIG;
+  }
+}
+
+export function saveR2StorageConfig(config: R2StorageConfig): R2StorageConfig {
+  const normalized: R2StorageConfig = {
+    enabled: Boolean(config.enabled),
+    workerUrl: normalizeWorkerUrl(config.workerUrl),
+    authToken: config.authToken.trim(),
+  };
+  try {
+    localStorage.setItem(R2_CONFIG_KEY, JSON.stringify(normalized));
+  } catch {
+    // ignore storage quota errors
+  }
+  return normalized;
+}
+
+export function normalizeWorkerUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, '');
+}
+
+export function isR2TempStorageActive(): boolean {
+  const cfg = loadR2StorageConfig();
+  return cfg.enabled && cfg.workerUrl.startsWith('http');
+}
+
+export function createR2TempSessionId(mode: 'image' | 'video'): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `fizain-${mode}-${Date.now()}-${rand}`;
+}
+
+function buildHeaders(cfg: R2StorageConfig, extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  if (cfg.authToken) {
+    headers['X-Fizain-Token'] = cfg.authToken;
+  }
+  return headers;
+}
+
+export async function testR2WorkerConnection(
+  workerUrl: string,
+  authToken = ''
+): Promise<{ ok: boolean; message: string }> {
+  const cleanUrl = normalizeWorkerUrl(workerUrl);
+  if (!/^https?:\/\/.+/i.test(cleanUrl)) {
+    return { ok: false, message: 'Enter a valid Worker URL starting with https://' };
+  }
+
+  const cfg: R2StorageConfig = { enabled: true, workerUrl: cleanUrl, authToken: authToken.trim() };
+
+  try {
+    const healthRes = await fetch(`${cleanUrl}/health`, {
+      method: 'GET',
+      headers: buildHeaders(cfg),
+    });
+    const healthData = (await healthRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+    };
+    if (!healthRes.ok || !healthData.ok) {
+      return {
+        ok: false,
+        message: healthData.error || `Worker health check failed (${healthRes.status})`,
+      };
+    }
+
+    // Verify PUT + DELETE permissions against bucket
+    const probeSession = `probe-${Date.now()}`;
+    const putRes = await fetch(
+      `${cleanUrl}/upload?session=${encodeURIComponent(probeSession)}&id=probe.txt`,
+      {
+        method: 'PUT',
+        headers: buildHeaders(cfg, { 'Content-Type': 'text/plain' }),
+        body: 'fizain-r2-ok',
+      }
+    );
+    if (!putRes.ok) {
+      const errTxt = await putRes.text().catch(() => '');
+      return {
+        ok: false,
+        message: `Upload test failed (${putRes.status}): ${errTxt.slice(0, 120)}`,
+      };
+    }
+
+    await fetch(`${cleanUrl}/cleanup`, {
+      method: 'POST',
+      headers: buildHeaders(cfg, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ sessionId: probeSession }),
+    });
+
+    return {
+      ok: true,
+      message: 'Connected to fizainmetadata R2 Worker (upload & auto-delete verified).',
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      message:
+        err instanceof Error
+          ? `${err.message} (check Worker URL and R2 CORS policy)`
+          : 'Failed to reach R2 Worker',
+    };
+  }
+}
+
+export async function uploadFileToR2TempSession(
+  sessionId: string,
+  storageId: string,
+  file: File
+): Promise<R2StoredObjectRef | null> {
+  const cfg = loadR2StorageConfig();
+  if (!cfg.enabled || !cfg.workerUrl) return null;
+
+  const safeId = storageId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-100);
+  const mimeType = file.type || 'application/octet-stream';
+
+  if (file.size <= MULTIPART_THRESHOLD_BYTES) {
+    const res = await fetch(
+      `${cfg.workerUrl}/upload?session=${encodeURIComponent(sessionId)}&id=${encodeURIComponent(safeId)}`,
+      {
+        method: 'PUT',
+        headers: buildHeaders(cfg, {
+          'Content-Type': mimeType,
+          'X-File-Name': encodeURIComponent(file.name),
+        }),
+        body: file,
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`R2 temp upload failed (${res.status})`);
+    }
+    const payload = (await res.json()) as { key: string };
+    return {
+      sessionId,
+      key: payload.key,
+      filename: file.name,
+      mimeType,
+    };
+  }
+
+  // Multipart chunked upload for large >75MB files (4K videos, PSDs, RAW archives)
+  const createRes = await fetch(`${cfg.workerUrl}/multipart/create`, {
+    method: 'POST',
+    headers: buildHeaders(cfg, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      session: sessionId,
+      id: safeId,
+      name: file.name,
+      contentType: mimeType,
+    }),
+  });
+  if (!createRes.ok) {
+    throw new Error(`R2 multipart init failed (${createRes.status})`);
+  }
+  const { key, uploadId } = (await createRes.json()) as { key: string; uploadId: string };
+
+  const parts: Array<{ partNumber: number; etag: string }> = [];
+  let offset = 0;
+  let partNumber = 1;
+
+  while (offset < file.size) {
+    const slice = file.slice(offset, Math.min(file.size, offset + MULTIPART_CHUNK_BYTES));
+    const partRes = await fetch(
+      `${cfg.workerUrl}/multipart/part?key=${encodeURIComponent(key)}&uploadId=${encodeURIComponent(
+        uploadId
+      )}&partNumber=${partNumber}`,
+      {
+        method: 'PUT',
+        headers: buildHeaders(cfg, { 'Content-Type': 'application/octet-stream' }),
+        body: slice,
+      }
+    );
+    if (!partRes.ok) {
+      throw new Error(`R2 multipart chunk ${partNumber} failed (${partRes.status})`);
+    }
+    const partData = (await partRes.json()) as { partNumber: number; etag: string };
+    parts.push({ partNumber: partData.partNumber, etag: partData.etag });
+    offset += MULTIPART_CHUNK_BYTES;
+    partNumber += 1;
+  }
+
+  const completeRes = await fetch(`${cfg.workerUrl}/multipart/complete`, {
+    method: 'POST',
+    headers: buildHeaders(cfg, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ key, uploadId, parts }),
+  });
+  if (!completeRes.ok) {
+    throw new Error(`R2 multipart finalize failed (${completeRes.status})`);
+  }
+
+  return {
+    sessionId,
+    key,
+    filename: file.name,
+    mimeType,
+  };
+}
+
+export async function downloadFileFromR2TempSession(ref: R2StoredObjectRef): Promise<File | null> {
+  const cfg = loadR2StorageConfig();
+  if (!cfg.workerUrl) return null;
+
+  const res = await fetch(`${cfg.workerUrl}/file?key=${encodeURIComponent(ref.key)}`, {
+    method: 'GET',
+    headers: buildHeaders(cfg),
+  });
+  if (!res.ok) return null;
+
+  const blob = await res.blob();
+  return new File([blob], ref.filename, { type: ref.mimeType || blob.type });
+}
+
+export async function cleanupR2TempSession(sessionId: string): Promise<number> {
+  if (!sessionId) return 0;
+  const cfg = loadR2StorageConfig();
+  if (!cfg.workerUrl) return 0;
+
+  try {
+    const res = await fetch(`${cfg.workerUrl}/cleanup`, {
+      method: 'POST',
+      keepalive: true,
+      headers: buildHeaders(cfg, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ sessionId }),
+    });
+    if (!res.ok) return 0;
+    const data = (await res.json().catch(() => ({}))) as { deletedFiles?: number };
+    return Number(data.deletedFiles || 0);
+  } catch {
+    return 0;
+  }
+}

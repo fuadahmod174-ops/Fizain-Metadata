@@ -31,13 +31,16 @@ import {
 import { FREE_PROVIDER_IDS, type ConnectedKey, type ProviderId } from './data/models';
 import {
   downloadSelectedPlatformCsvs,
+  saveExportDirectlyToFolder,
   makeSeoFilenameFromTitle,
   type ExtractedMetadataItem,
   type StockPlatformId,
 } from './utils/csvExporter';
 import {
   clearModeMediaFromStorage,
+  cleanupR2SessionForMode,
   deleteMediaFilesFromStorage,
+  startR2SessionForMode,
 } from './utils/mediaStorage';
 import type { DetectedImageFile } from './utils/imageProcessor';
 import type { DetectedVideoFile } from './utils/videoProcessor';
@@ -45,6 +48,7 @@ import { runHighSpeedBatch, type FailedBatchFile, type LogEntry } from './utils/
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginGate } from './components/LoginGate';
 import { ModelPoolSection } from './components/ModelPoolSection';
+import { R2StorageBar } from './components/R2StorageBar';
 import { FolderExportSection } from './components/FolderExportSection';
 import { VideoExportSection, VIDEO_FORMAT_OPTIONS } from './components/VideoExportSection';
 import { DashboardSection } from './components/DashboardSection';
@@ -498,7 +502,13 @@ function WorkspaceApp() {
   );
 
   useEffect(() => {
+    const onPageHide = () => {
+      void cleanupR2SessionForMode('image');
+      void cleanupR2SessionForMode('video');
+    };
+    window.addEventListener('pagehide', onPageHide);
     return () => {
+      window.removeEventListener('pagehide', onPageHide);
       if (autoCleanTimersRef.current.image !== null) clearInterval(autoCleanTimersRef.current.image);
       if (autoCleanTimersRef.current.video !== null) clearInterval(autoCleanTimersRef.current.video);
       if (timerRef.current !== null) clearInterval(timerRef.current);
@@ -648,6 +658,71 @@ function WorkspaceApp() {
     videoTargetFormats.length > 0 &&
     activeModelsCount > 0;
 
+  const finalizeExportRecord = async (
+    mode: WorkspaceMode,
+    exportItems: ExtractedMetadataItem[],
+    platforms: StockPlatformId[],
+    formats: TargetFormat[],
+    folder: string,
+    totalCount: number,
+    durationSec: number,
+    summaryToast: string
+  ) => {
+    const r2Cleaned = await cleanupR2SessionForMode(mode);
+    const r2Suffix =
+      r2Cleaned.deletedFiles > 0
+        ? ` · Deleted ${r2Cleaned.deletedFiles} temp R2 files.`
+        : '';
+
+    showToast(`${summaryToast}${r2Suffix}`);
+    startAutoCleanCountdown(mode);
+
+    if (user?.uid) {
+      const uid = user.uid;
+      const isVideo = mode === 'video';
+      const primaryFmt = formats[0] ?? 'original';
+      const batchLabel = isVideo
+        ? `Video: ${folder || 'Video Batch'}${primaryFmt !== 'original' ? ` (.${primaryFmt})` : ''}`
+        : folder || 'Image Batch';
+
+      const batchPayload = {
+        uid,
+        folderName: batchLabel,
+        totalImages: totalCount || exportItems.length,
+        successCount: exportItems.length,
+        targetFormat: primaryFmt,
+        platforms: [...platforms],
+        durationSeconds: durationSec,
+      };
+
+      const optimisticId = `local-${Date.now()}`;
+      setRecentBatches((prev) => [
+        {
+          id: optimisticId,
+          ownerId: uid,
+          folderName: batchPayload.folderName,
+          totalImages: batchPayload.totalImages,
+          successCount: batchPayload.successCount,
+          targetFormat: batchPayload.targetFormat,
+          platforms: batchPayload.platforms,
+          durationSeconds: Number(durationSec.toFixed(1)),
+          createdAt: null,
+        },
+        ...prev.slice(0, 9),
+      ]);
+
+      void recordExportBatch(batchPayload)
+        .then((savedId) => {
+          setRecentBatches((prev) =>
+            prev.map((b) => (b.id === optimisticId ? { ...b, id: savedId } : b))
+          );
+        })
+        .catch((err) => {
+          console.error(err);
+        });
+    }
+  };
+
   const handleDownloadCsvsForMode = async (
     mode: WorkspaceMode,
     itemsToExport?: ExtractedMetadataItem[],
@@ -688,60 +763,82 @@ function WorkspaceApp() {
           ? ` + ${outcome.embeddedMediaCount} embedded ${isVideo ? 'videos' : 'images'}`
           : '';
 
-      showToast(
+      const summaryToast =
         outcome.mode === 'folder'
           ? `Downloaded ${outcome.fileCount} CSVs${embeddedNote} in ${outcome.downloadName}.`
-          : `Downloaded ${outcome.downloadName} to Downloads.`
+          : `Downloaded ${outcome.downloadName} to Downloads.`;
+
+      await finalizeExportRecord(
+        mode,
+        exportItems,
+        platforms,
+        formats,
+        folder,
+        totalCount,
+        durationSec,
+        summaryToast
       );
-
-      startAutoCleanCountdown(mode);
-
-      if (user?.uid) {
-        const uid = user.uid;
-        const primaryFmt = formats[0] ?? 'original';
-        const batchLabel = isVideo
-          ? `Video: ${folder || 'Video Batch'}${primaryFmt !== 'original' ? ` (.${primaryFmt})` : ''}`
-          : folder || 'Image Batch';
-
-        const batchPayload = {
-          uid,
-          folderName: batchLabel,
-          totalImages: totalCount || exportItems.length,
-          successCount: exportItems.length,
-          targetFormat: primaryFmt,
-          platforms: [...platforms],
-          durationSeconds: durationSec,
-        };
-
-        const optimisticId = `local-${Date.now()}`;
-        setRecentBatches((prev) => [
-          {
-            id: optimisticId,
-            ownerId: uid,
-            folderName: batchPayload.folderName,
-            totalImages: batchPayload.totalImages,
-            successCount: batchPayload.successCount,
-            targetFormat: batchPayload.targetFormat,
-            platforms: batchPayload.platforms,
-            durationSeconds: Number(durationSec.toFixed(1)),
-            createdAt: null,
-          },
-          ...prev.slice(0, 9),
-        ]);
-
-        void recordExportBatch(batchPayload)
-          .then((savedId) => {
-            setRecentBatches((prev) =>
-              prev.map((b) => (b.id === optimisticId ? { ...b, id: savedId } : b))
-            );
-          })
-          .catch((err) => {
-            console.error(err);
-          });
-      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Export failed while packaging files.';
       showToast(msg);
+    } finally {
+      setIsExporting(false);
+      setExportProgress(null);
+    }
+  };
+
+  const handleSaveToDiskFolderForMode = async (mode: WorkspaceMode) => {
+    const isVideo = mode === 'video';
+    const exportItems = isVideo ? videoResults : results;
+    const platforms = isVideo ? videoSelectedPlatforms : selectedPlatforms;
+    const formats = isVideo ? videoTargetFormats : targetFormats;
+    const folder = isVideo ? videoFolderName : folderName;
+    const totalCount = isVideo ? videoFiles.length : files.length;
+    const durationSec = isVideo ? videoElapsedSeconds : elapsedSeconds;
+
+    if (exportItems.length === 0 || platforms.length === 0 || formats.length === 0 || isExporting) {
+      return;
+    }
+
+    setIsExporting(true);
+    setExportProgress(null);
+
+    try {
+      const outcome = await saveExportDirectlyToFolder(
+        platforms,
+        exportItems,
+        formats,
+        folder,
+        mode,
+        {
+          includeEmbeddedMedia: true,
+          onProgress: (done, total, currentFilename) => {
+            setExportProgress({ done, total, currentFilename });
+          },
+        }
+      );
+
+      const summaryToast = `Saved ${outcome.fileCount} CSVs + ${outcome.embeddedMediaCount} ${
+        isVideo ? 'videos' : 'images'
+      } directly to ${outcome.downloadName}`;
+
+      await finalizeExportRecord(
+        mode,
+        exportItems,
+        platforms,
+        formats,
+        folder,
+        totalCount,
+        durationSec,
+        summaryToast
+      );
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        showToast('Folder selection cancelled.');
+      } else {
+        const msg = err instanceof Error ? err.message : 'Direct folder save failed.';
+        showToast(msg);
+      }
     } finally {
       setIsExporting(false);
       setExportProgress(null);
@@ -831,13 +928,25 @@ function WorkspaceApp() {
     const baseProcessed = appendToExisting ? existingResults.length : 0;
     const baseRetries = appendToExisting ? existingRetries : 0;
     if (!appendToExisting) {
-      void clearModeMediaFromStorage(mode);
+      await clearModeMediaFromStorage(mode);
+      const r2Session = startR2SessionForMode(mode);
       setTotal(targetFiles.length);
       setDone(0);
       setRetries(0);
       setElapsed(0);
       setModeResults([]);
-      setModeLogs([]);
+      setModeLogs(
+        r2Session
+          ? [
+              {
+                id: `r2-${Date.now()}`,
+                timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
+                level: 'info',
+                message: `Cloudflare R2 temp session temp/${r2Session}/ active on fizainmetadata (auto-deletes after download).`,
+              },
+            ]
+          : []
+      );
     }
     setModeFailed([]);
 
@@ -1116,6 +1225,8 @@ function WorkspaceApp() {
           onUpdateKey={handleUpdateKey}
         />
 
+        <R2StorageBar />
+
         {/* Workspace Section Switcher: Image CSV vs Video CSV (uses shared AI Model Pool above) */}
         <div
           role="tablist"
@@ -1266,6 +1377,7 @@ function WorkspaceApp() {
             else setResults(updater);
           }}
           onDownloadCsvs={() => void handleDownloadCsvsForMode(workspaceMode)}
+          onSaveToFolder={() => void handleSaveToDiskFolderForMode(workspaceMode)}
           onRetryFailed={() =>
             void runBatchForMode(
               workspaceMode,

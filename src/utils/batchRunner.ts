@@ -1,7 +1,7 @@
 import type { ConnectedKey } from '../data/models';
 import type { TargetFormat } from '../lib/firebase';
 import { makeSeoFilenameFromTitle, type ExtractedMetadataItem } from './csvExporter';
-import { compressImageForAI } from './imageProcessor';
+import { compressImageForAI, renderFallbackDescriptorJpeg } from './imageProcessor';
 import { extractVideoStoryboardForAI } from './videoProcessor';
 import { makeMediaStorageId, saveMediaFileToStorage } from './mediaStorage';
 
@@ -328,8 +328,16 @@ export async function runHighSpeedBatch(params: {
     const storageWritePromise = savedStorageIndices.has(fileIdx)
       ? Promise.resolve()
       : saveMediaFileToStorage(mediaStorageId, mediaType, file)
-          .then(() => {
+          .then((res) => {
             savedStorageIndices.add(fileIdx);
+            if (res.r2Error && fileIdx === 0) {
+              callbacks.onLog(
+                makeLog(
+                  'warn',
+                  `R2 temp upload note (${res.r2Error}) — using local browser file pointers instead.`
+                )
+              );
+            }
           })
           .catch(() => undefined);
 
@@ -340,20 +348,25 @@ export async function runHighSpeedBatch(params: {
       compressed = await pendingCompression;
     } catch {
       compressedCache.delete(fileIdx);
-      await sleep(450, signal);
+      await sleep(300, signal);
       if (signal.aborted) return;
       try {
         compressed = await prepareMediaPayload(file);
-      } catch (err: unknown) {
-        const reason =
-          err instanceof Error ? err.message : `Failed to decode ${isVideo ? 'video' : 'image'}`;
-        permanentDecodeFailedIndices.add(fileIdx);
-        lastErrorByIdx[fileIdx] = reason;
-        failedFiles.push({ file, reason });
-        completed++;
-        callbacks.onLog(makeLog('error', `Skipped unreadable file ${file.name}: ${reason}`));
-        callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
-        return;
+      } catch {
+        const fallbackB64 = renderFallbackDescriptorJpeg(
+          file,
+          isVideo ? 'STOCK VIDEO' : 'STOCK ASSET'
+        );
+        if (fallbackB64) {
+          compressed = { base64: fallbackB64, mimeType: 'image/jpeg' };
+        } else {
+          permanentDecodeFailedIndices.add(fileIdx);
+          lastErrorByIdx[fileIdx] = `Failed to prepare ${file.name}`;
+          failedFiles.push({ file, reason: lastErrorByIdx[fileIdx] });
+          completed++;
+          callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+          return;
+        }
       }
     }
 

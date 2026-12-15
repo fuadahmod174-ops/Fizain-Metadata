@@ -1,28 +1,9 @@
-import { getRelativePath, readDroppedFilesByPredicate } from './imageProcessor';
-
-const SUPPORTED_VIDEO_EXTENSIONS = new Set([
-  'mp4',
-  'mov',
-  'webm',
-  'm4v',
-  'mkv',
-  'avi',
-  'ogv',
-  'ogg',
-  '3gp',
-  '3g2',
-  'flv',
-  'wmv',
-  'mpeg',
-  'mpg',
-  'mts',
-  'm2ts',
-  'ts',
-  'vob',
-  'divx',
-  'asf',
-  'f4v',
-]);
+import {
+  getRelativePath,
+  isSupportedImageFile,
+  readDroppedFilesByPredicate,
+  renderFallbackDescriptorJpeg,
+} from './imageProcessor';
 
 export interface DetectedVideoFile {
   file: File;
@@ -38,14 +19,7 @@ export interface VideoStoryboardPayload {
 }
 
 export function isSupportedVideoFile(file: File): boolean {
-  const ext = file.name.split('.').pop()?.toLowerCase() || '';
-  if (SUPPORTED_VIDEO_EXTENSIONS.has(ext)) {
-    return true;
-  }
-  if (file.type && file.type.startsWith('video/')) {
-    return true;
-  }
-  return false;
+  return isSupportedImageFile(file);
 }
 
 export function extractVideoFolderName(items: DetectedVideoFile[]): string {
@@ -291,6 +265,15 @@ export async function extractVideoStoryboardForAI(file: File): Promise<VideoStor
       width: srcW,
       height: srcH,
     };
+  } catch {
+    const fallbackBase64 = renderFallbackDescriptorJpeg(file, 'STOCK VIDEO');
+    if (fallbackBase64) {
+      return {
+        base64: fallbackBase64,
+        mimeType: 'image/jpeg',
+      };
+    }
+    throw new Error(`Unable to prepare preview for ${file.name}`);
   } finally {
     for (const fc of frameCanvases) {
       fc.width = 0;
