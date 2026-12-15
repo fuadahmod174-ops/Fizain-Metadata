@@ -8,6 +8,11 @@ import {
   WifiOff,
   RefreshCw,
   AlertTriangle,
+  Archive,
+  Layers,
+  Clock,
+  ShieldCheck,
+  Trash2,
 } from 'lucide-react';
 import {
   auth,
@@ -56,6 +61,7 @@ import {
   uploadFileToR2TempSession,
 } from './utils/r2TempStorage';
 import {
+  clearSessionPointer,
   deleteR2PersistedSession,
   R2_RETENTION_MS,
   R2_RETENTION_SECONDS,
@@ -65,6 +71,19 @@ import {
   type R2SessionFileMeta,
   type SavedR2ZipArchive,
 } from './utils/r2SessionManager';
+import {
+  clearAllSavedExportsFromR2,
+  deleteSavedExportFromR2,
+  extendSavedExportTo24h,
+  fetchSavedExportResultsFromR2,
+  loadDailyQuotaFromR2,
+  loadLocalDailyQuota,
+  loadLocalSavedExports,
+  loadSavedExportsFromR2,
+  saveGeneratedExportToR2Index,
+  type DailyExtensionQuota,
+  type SavedGeneratedExport,
+} from './utils/r2SavedFiles';
 import {
   getDetectedFileName,
   getDetectedFileSize,
@@ -83,6 +102,7 @@ import { ModelPoolSection } from './components/ModelPoolSection';
 import { FolderExportSection } from './components/FolderExportSection';
 import { VideoExportSection, VIDEO_FORMAT_OPTIONS } from './components/VideoExportSection';
 import { DashboardSection } from './components/DashboardSection';
+import { SavedFilesSection } from './components/SavedFilesSection';
 
 const KEYS_STORAGE_PREFIX = 'fizainmetadata_keys_v1_';
 const LEGACY_KEYS_STORAGE_PREFIX = 'crimsonstock_keys_v1_';
@@ -216,9 +236,14 @@ function DesktopAuthHandoffScreen({ port }: { port: number }) {
   );
 }
 
+type ActivePage = 'workspace' | 'saved';
+
 function WorkspaceApp() {
   const [user, setUser] = useState<User | null>(null);
   const [showLoginModal, setShowLoginModal] = useState(false);
+  const [activePage, setActivePage] = useState<ActivePage>(() =>
+    typeof window !== 'undefined' && window.location.hash === '#saved-files' ? 'saved' : 'workspace'
+  );
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('image');
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -283,6 +308,21 @@ function WorkspaceApp() {
     currentFilename: string;
   } | null>(null);
   const [recentBatches, setRecentBatches] = useState<BatchRecord[]>([]);
+  const [savedExports, setSavedExports] = useState<SavedGeneratedExport[]>(() =>
+    loadLocalSavedExports()
+  );
+  const [dailyQuota, setDailyQuota] = useState<DailyExtensionQuota | null>(() =>
+    loadLocalDailyQuota()
+  );
+  const [pendingDeleteTarget, setPendingDeleteTarget] = useState<
+    SavedGeneratedExport | 'all' | null
+  >(null);
+  const [pendingExtendTarget, setPendingExtendTarget] = useState<SavedGeneratedExport | null>(
+    null
+  );
+  const [isConfirmBusy, setIsConfirmBusy] = useState(false);
+  const [isRefreshingSaved, setIsRefreshingSaved] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [r2HealthError, setR2HealthError] = useState<string | null>(null);
 
@@ -465,9 +505,22 @@ function WorkspaceApp() {
         } catch (err) {
           console.error(err);
         }
+        void Promise.all([
+          loadSavedExportsFromR2(currentUser.uid),
+          loadDailyQuotaFromR2(currentUser.uid),
+        ]).then(([list, quota]) => {
+          setSavedExports(list);
+          setDailyQuota(quota);
+        });
       } else {
         setConnectedKeys([]);
         setRecentBatches([]);
+        void Promise.all([loadSavedExportsFromR2(undefined), loadDailyQuotaFromR2(undefined)]).then(
+          ([list, quota]) => {
+            setSavedExports(list);
+            setDailyQuota(quota);
+          }
+        );
       }
     });
     return unsub;
@@ -532,16 +585,56 @@ function WorkspaceApp() {
     }
   }, []);
 
-  const clearExportSessionData = useCallback(
-    (mode: WorkspaceMode, reason?: string) => {
+  const navigateToPage = useCallback((page: ActivePage) => {
+    setActivePage(page);
+    try {
+      const targetHash = page === 'saved' ? '#saved-files' : '#workspace';
+      if (window.location.hash !== targetHash) {
+        window.history.replaceState(null, '', targetHash);
+      }
+    } catch {
+      // ignore history errors
+    }
+  }, []);
+
+  const refreshSavedExports = useCallback(async () => {
+    setIsRefreshingSaved(true);
+    try {
+      const [list, quota] = await Promise.all([
+        loadSavedExportsFromR2(user?.uid),
+        loadDailyQuotaFromR2(user?.uid),
+      ]);
+      setSavedExports(list);
+      setDailyQuota(quota);
+      setNowMs(Date.now());
+    } finally {
+      setIsRefreshingSaved(false);
+    }
+  }, [user?.uid]);
+
+  useEffect(() => {
+    if (savedExports.length === 0) return;
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setNowMs(now);
+      const expired = savedExports.filter((item) => item.expiresAt <= now);
+      if (expired.length > 0) {
+        for (const exp of expired) {
+          void deleteSavedExportFromR2(exp, user?.uid).then((next) => setSavedExports(next));
+        }
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [savedExports, user?.uid]);
+
+  const resetModeWorkspaceUI = useCallback(
+    (mode: WorkspaceMode) => {
       uploadTokenRef.current[mode] += 1;
       pendingResumeRef.current[mode] = null;
-      const existingSession = r2SessionRef.current[mode];
       r2SessionRef.current[mode] = null;
+      clearSessionPointer(mode);
       cancelAutoClean(mode);
       setUploadProgressByMode((prev) => ({ ...prev, [mode]: null }));
-      void deleteR2PersistedSession(mode, existingSession?.sessionId, existingSession?.rawSessionId);
-      void clearModeMediaFromStorage(mode);
       if (mode === 'video') {
         setVideoFiles([]);
         setVideoFolderName('');
@@ -565,11 +658,21 @@ function WorkspaceApp() {
         setRetriesCount(0);
         setElapsedSeconds(0);
       }
+    },
+    [cancelAutoClean]
+  );
+
+  const clearExportSessionData = useCallback(
+    (mode: WorkspaceMode, reason?: string) => {
+      const existingSession = r2SessionRef.current[mode];
+      resetModeWorkspaceUI(mode);
+      void deleteR2PersistedSession(mode, existingSession?.sessionId, existingSession?.rawSessionId);
+      void clearModeMediaFromStorage(mode);
       if (reason) {
         showToast(reason);
       }
     },
-    [cancelAutoClean, showToast]
+    [resetModeWorkspaceUI, showToast]
   );
 
   const startAutoCleanCountdown = useCallback(
@@ -1075,10 +1178,10 @@ function WorkspaceApp() {
   ) => {
     showToast(summaryToast);
     const existingExpiry = r2SessionRef.current[mode]?.expiresAt;
-    const remainingSec = existingExpiry
-      ? Math.max(1, Math.ceil((existingExpiry - Date.now()) / 1000))
-      : R2_RETENTION_SECONDS;
-    startAutoCleanCountdown(mode, remainingSec);
+    if (existingExpiry) {
+      const remainingSec = Math.max(1, Math.ceil((existingExpiry - Date.now()) / 1000));
+      startAutoCleanCountdown(mode, remainingSec);
+    }
 
     if (user?.uid) {
       const uid = user.uid;
@@ -1286,49 +1389,35 @@ function WorkspaceApp() {
       if (shouldSaveZipToR2 && uploadedZips.length > 0 && !options?.keepRawOnFailed) {
         const completedAt = Date.now();
         const cleanedResults = exportItems.map((r) => ({ ...r, mediaStorageId: undefined }));
-        const nextSession: R2PersistedSession = {
-          version: 1,
-          sessionId: exportSessionId,
-          rawSessionId: undefined,
+        const savedExportEntry: SavedGeneratedExport = {
+          id: `export_${exportSessionId}`,
+          exportSessionId,
           mode,
           folderName: folder || currentSess?.folderName || 'Batch',
-          status: 'completed',
-          selectedPlatforms: platforms,
-          targetFormats: formats,
-          files: [],
-          results: cleanedResults,
-          savedZips: uploadedZips,
-          retriesCount: currentSess?.retriesCount ?? (isVideo ? videoRetriesCount : retriesCount),
-          elapsedSeconds: durationSec,
-          createdAt: currentSess?.createdAt ?? completedAt,
-          updatedAt: completedAt,
-          completedAt,
+          itemCount: exportItems.length,
+          platforms: [...platforms],
+          targetFormats: [...formats],
+          zips: uploadedZips,
+          totalSize: uploadedZips.reduce((sum, z) => sum + z.size, 0),
+          csvCount: outcome.fileCount,
+          durationSeconds: durationSec,
+          createdAt: completedAt,
           expiresAt: completedAt + R2_RETENTION_MS,
         };
 
-        r2SessionRef.current[mode] = nextSession;
-        setActiveR2SessionForMode(mode, exportSessionId);
-        if (isVideo) {
-          setVideoSavedZips(uploadedZips);
-          setVideoResults(cleanedResults);
-        } else {
-          setSavedZips(uploadedZips);
-          setResults(cleanedResults);
-        }
-        await syncSessionManifestToR2(nextSession, false);
+        const updatedSaved = await saveGeneratedExportToR2Index(
+          savedExportEntry,
+          cleanedResults,
+          user?.uid
+        );
+        setSavedExports(updatedSaved);
+        setNowMs(Date.now());
+
         await purgeRawUploadedFilesAfterExport(
           mode,
           rawSessionId && rawSessionId !== exportSessionId ? rawSessionId : undefined
         );
-
-        const logMsg: LogEntry = {
-          id: `zip-saved-${Date.now()}`,
-          timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
-          level: 'success',
-          message: `Saved ${uploadedZips.map((z) => z.filename).join(', ')} on cloud for 1 hour; deleted uploaded source files.`,
-        };
-        if (isVideo) setVideoLogs((prev) => [...prev.slice(-149), logMsg]);
-        else setLogs((prev) => [...prev.slice(-149), logMsg]);
+        resetModeWorkspaceUI(mode);
       } else if (options?.keepRawOnFailed) {
         const pausedAt = Date.now();
         persistSessionUpdate(
@@ -1349,11 +1438,13 @@ function WorkspaceApp() {
           : '';
 
       const summaryToast =
-        uploadedZips.length > 0
-          ? `Downloaded ${outcome.downloadName}${embeddedNote}. Saved ZIP on web for 1h & deleted uploaded source files.`
-          : outcome.mode === 'folder'
-            ? `Downloaded ${outcome.fileCount} CSVs${embeddedNote} in ${outcome.downloadName}.`
-            : `Downloaded ${outcome.downloadName} to Downloads.`;
+        uploadedZips.length > 0 && !options?.keepRawOnFailed
+          ? `Saved ${uploadedZips.map((z) => z.filename).join(', ')} to Saved Files for 1h. Workspace reset for your next batch.`
+          : uploadedZips.length > 0
+            ? `Downloaded ${outcome.downloadName}${embeddedNote}. Saved ZIP on web for 1h.`
+            : outcome.mode === 'folder'
+              ? `Downloaded ${outcome.fileCount} CSVs${embeddedNote} in ${outcome.downloadName}.`
+              : `Downloaded ${outcome.downloadName} to Downloads.`;
 
       await finalizeExportRecord(
         mode,
@@ -1373,6 +1464,125 @@ function WorkspaceApp() {
       setExportProgress(null);
     }
   };
+
+  const handleDownloadAllZipsInExport = useCallback(
+    async (entry: SavedGeneratedExport) => {
+      if (entry.zips.length === 0 || isExporting) return;
+      setIsExporting(true);
+      try {
+        for (let i = 0; i < entry.zips.length; i++) {
+          const zip = entry.zips[i];
+          setExportProgress({
+            done: i + 1,
+            total: entry.zips.length,
+            currentFilename: `Downloading ${zip.filename}...`,
+          });
+          const downloaded = await downloadFileFromR2TempSession({
+            sessionId: zip.sessionId,
+            key: zip.r2Key,
+            filename: zip.filename,
+            mimeType: 'application/zip',
+          });
+          if (!downloaded) {
+            throw new Error(`Saved ZIP "${zip.filename}" has expired or was deleted.`);
+          }
+          triggerBlobDownload(zip.filename, downloaded);
+          if (i < entry.zips.length - 1) {
+            await new Promise((r) => setTimeout(r, 350));
+          }
+        }
+        showToast(
+          entry.zips.length > 1
+            ? `Downloaded all ${entry.zips.length} ZIP parts.`
+            : `Downloaded ${entry.zips[0].filename} from R2 storage.`
+        );
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : 'Failed to download saved ZIP.');
+      } finally {
+        setIsExporting(false);
+        setExportProgress(null);
+      }
+    },
+    [isExporting, showToast]
+  );
+
+  const handleDownloadCsvsForSavedExport = useCallback(
+    async (entry: SavedGeneratedExport) => {
+      if (isExporting) return;
+      setIsExporting(true);
+      setExportProgress({
+        done: 0,
+        total: 0,
+        currentFilename: `Loading CSVs for ${entry.folderName}...`,
+      });
+      try {
+        const savedRows = await fetchSavedExportResultsFromR2(entry.exportSessionId);
+        if (!savedRows || savedRows.length === 0) {
+          throw new Error('CSV rows for this export have expired.');
+        }
+        await downloadSelectedPlatformCsvs(
+          entry.platforms,
+          savedRows,
+          entry.targetFormats,
+          entry.folderName,
+          entry.mode,
+          { includeEmbeddedMedia: false }
+        );
+        showToast(`Downloaded CSVs for ${entry.zips[0]?.filename || entry.folderName}.`);
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : 'Failed to export CSVs.');
+      } finally {
+        setIsExporting(false);
+        setExportProgress(null);
+      }
+    },
+    [isExporting, showToast]
+  );
+
+  const handleConfirmDeleteTarget = useCallback(async () => {
+    if (!pendingDeleteTarget || isConfirmBusy) return;
+    setIsConfirmBusy(true);
+    try {
+      if (pendingDeleteTarget === 'all') {
+        await clearAllSavedExportsFromR2(savedExports, user?.uid);
+        setSavedExports([]);
+        showToast('Deleted all saved generated files from R2 storage.');
+      } else {
+        const next = await deleteSavedExportFromR2(pendingDeleteTarget, user?.uid);
+        setSavedExports(next);
+        showToast(
+          `Deleted ${pendingDeleteTarget.zips.map((z) => z.filename).join(', ')} from R2 storage.`
+        );
+      }
+      setPendingDeleteTarget(null);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete from R2 storage.');
+    } finally {
+      setIsConfirmBusy(false);
+    }
+  }, [isConfirmBusy, pendingDeleteTarget, savedExports, showToast, user?.uid]);
+
+  const handleConfirmExtend24h = useCallback(async () => {
+    if (!pendingExtendTarget || isConfirmBusy) return;
+    setIsConfirmBusy(true);
+    try {
+      const { exports: updated, quota } = await extendSavedExportTo24h(
+        pendingExtendTarget,
+        user?.uid
+      );
+      setSavedExports(updated);
+      setDailyQuota(quota);
+      setNowMs(Date.now());
+      showToast(
+        `Extended ${pendingExtendTarget.zips.map((z) => z.filename).join(', ')} to 24 hours on R2.`
+      );
+      setPendingExtendTarget(null);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Could not extend deletion time.');
+    } finally {
+      setIsConfirmBusy(false);
+    }
+  }, [isConfirmBusy, pendingExtendTarget, showToast, user?.uid]);
 
   const handleRenameAllFromTitles = (mode: WorkspaceMode) => {
     const updater = (prev: ExtractedMetadataItem[]) => {
@@ -1786,20 +1996,165 @@ function WorkspaceApp() {
         <LoginGate onClose={() => setShowLoginModal(false)} />
       )}
 
+      {pendingDeleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm R2 Deletion"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="surface-3d rounded-2xl max-w-md w-full p-5 space-y-4 border border-red-500/35">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-950/60 border border-red-500/40 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5 text-red-400" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h3 className="text-sm font-bold text-white">
+                  {pendingDeleteTarget === 'all'
+                    ? `Delete all ${savedExports.length} saved files?`
+                    : 'Delete saved file from R2?'}
+                </h3>
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  {pendingDeleteTarget === 'all' ? (
+                    'All saved ZIP folders will be permanently deleted from R2 storage immediately.'
+                  ) : (
+                    <>
+                      <span className="font-mono font-semibold text-white break-all">
+                        {pendingDeleteTarget.zips.map((z) => z.filename).join(', ')}
+                      </span>{' '}
+                      will be deleted immediately from R2 storage. Otherwise it auto-deletes after{' '}
+                      {pendingDeleteTarget.extended24h ? '24 hours' : '1 hour'}.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isConfirmBusy}
+                onClick={() => setPendingDeleteTarget(null)}
+                className="btn-3d-dark px-3.5 py-2 rounded-lg text-xs font-medium text-zinc-200 hover:text-white cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isConfirmBusy}
+                onClick={() => void handleConfirmDeleteTarget()}
+                className="btn-3d-red px-4 py-2 rounded-lg text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isConfirmBusy ? 'Deleting...' : 'Confirm Delete'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingExtendTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm 24-Hour Extension"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="surface-3d rounded-2xl max-w-md w-full p-5 space-y-4 border border-amber-500/35">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-950/50 border border-amber-500/40 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5 text-amber-300" />
+              </div>
+              <div className="space-y-1.5 min-w-0">
+                <h3 className="text-sm font-bold text-white">
+                  Extend Deletion Time to 24 Hours?
+                </h3>
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  Only <strong className="text-amber-300">one file per day</strong> can be extended
+                  for 24 hours.
+                </p>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Confirming will keep{' '}
+                  <span className="font-mono font-semibold text-white break-all">
+                    {pendingExtendTarget.zips.map((z) => z.filename).join(', ')}
+                  </span>{' '}
+                  in R2 storage for 24 hours instead of auto-deleting after 1 hour. You won&apos;t
+                  be able to extend another file until tomorrow.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isConfirmBusy}
+                onClick={() => setPendingExtendTarget(null)}
+                className="btn-3d-dark px-3.5 py-2 rounded-lg text-xs font-medium text-zinc-200 hover:text-white cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isConfirmBusy}
+                onClick={() => void handleConfirmExtend24h()}
+                className="btn-3d-red px-4 py-2 rounded-lg text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>{isConfirmBusy ? 'Extending...' : 'Confirm 24h Extension'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Compact Top Bar */}
       <header className="sticky top-0 z-30 backdrop-blur-md bg-[#08080a]/85 border-b border-white/8">
-        <div className="max-w-5xl mx-auto px-4 py-2.5 flex items-center justify-between gap-6">
-          <a
-            href="#models"
-            className="flex items-center gap-2.5 text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0"
-          >
-            <img
-              src="https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg"
-              alt="Fizain Metadata"
-              className="w-8 h-8 rounded-lg object-contain shrink-0"
-            />
-            <span>Fizain Metadata</span>
-          </a>
+        <div className="max-w-5xl mx-auto px-4 py-2.5 flex items-center justify-between gap-3 sm:gap-6">
+          <div className="flex items-center gap-3 sm:gap-5 min-w-0">
+            <button
+              type="button"
+              onClick={() => navigateToPage('workspace')}
+              className="flex items-center gap-2.5 text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <img
+                src="https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg"
+                alt="Fizain Metadata"
+                className="w-8 h-8 rounded-lg object-contain shrink-0"
+              />
+              <span className="hidden xs:inline sm:inline">Fizain Metadata</span>
+            </button>
+
+            <nav aria-label="Primary Navigation" className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => navigateToPage('workspace')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                  activePage === 'workspace'
+                    ? 'btn-3d-red text-white'
+                    : 'btn-3d-dark text-zinc-300 hover:text-white'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Extractor</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateToPage('saved')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                  activePage === 'saved'
+                    ? 'btn-3d-red text-white'
+                    : 'btn-3d-dark text-zinc-300 hover:text-white'
+                }`}
+              >
+                <Archive className="w-3.5 h-3.5 text-red-400" />
+                <span>Saved Files</span>
+                {savedExports.length > 0 && (
+                  <span className="font-mono text-[11px] opacity-90">({savedExports.length})</span>
+                )}
+              </button>
+            </nav>
+          </div>
 
           {user ? (
             <div className="flex items-center gap-2.5 shrink-0">
@@ -1896,219 +2251,248 @@ function WorkspaceApp() {
           </div>
         )}
 
-        <ModelPoolSection
-          isSignedIn={Boolean(user)}
-          connectedKeys={connectedKeys}
-          hasServerGeminiKey={hasServerGeminiKey}
-          useServerFallback={useServerFallback}
-          onRequireAuth={() => void handleDirectGoogleLogin()}
-          onToggleServerFallback={setUseServerFallback}
-          onAddKey={handleAddKey}
-          onRemoveKey={handleRemoveKey}
-          onToggleKey={handleToggleKey}
-          onUpdateKey={handleUpdateKey}
-        />
-
-        {/* Workspace Section Switcher: Image CSV vs Video CSV (uses shared AI Model Pool above) */}
-        <div
-          role="tablist"
-          aria-label="CSV Generator Mode"
-          className="surface-3d rounded-xl p-1.5 grid grid-cols-2 gap-1.5"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={workspaceMode === 'image'}
-            onClick={() => setWorkspaceMode('image')}
-            className={`py-2 px-3 rounded-lg text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer ${
-              workspaceMode === 'image'
-                ? 'btn-3d-red text-white'
-                : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.03]'
-            }`}
-          >
-            <Images className="w-4 h-4 shrink-0" />
-            <span>Image CSV</span>
-            {(files.length > 0 || results.length > 0) && (
-              <span className="font-mono text-[11px] opacity-85">
-                ({results.length > 0 ? results.length : files.length})
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={workspaceMode === 'video'}
-            onClick={() => setWorkspaceMode('video')}
-            className={`py-2 px-3 rounded-lg text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer ${
-              workspaceMode === 'video'
-                ? 'btn-3d-red text-white'
-                : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.03]'
-            }`}
-          >
-            <Film className="w-4 h-4 shrink-0" />
-            <span>Video CSV</span>
-            {(videoFiles.length > 0 || videoResults.length > 0) && (
-              <span className="font-mono text-[11px] opacity-85">
-                ({videoResults.length > 0 ? videoResults.length : videoFiles.length})
-              </span>
-            )}
-          </button>
-        </div>
-
-        {workspaceMode === 'image' ? (
-          <FolderExportSection
-            isSignedIn={Boolean(user)}
-            files={files}
-            folderName={folderName}
-            selectedPlatforms={selectedPlatforms}
-            targetFormats={targetFormats}
-            isProcessing={activeJobMode === 'image'}
-            canStart={canStartImage}
-            uploadProgress={uploadProgressByMode.image}
-            onRequireAuth={() => void handleDirectGoogleLogin()}
-            onFilesSelected={handleFilesSelected}
-            onClearFiles={() => clearExportSessionData('image')}
-            onTogglePlatform={handleTogglePlatform}
-            onSelectAllPlatforms={handleSelectAllPlatforms}
-            onToggleFormat={handleToggleFormat}
-            onSelectAllFormats={handleSelectAllFormats}
-            onStartBatch={() => void runBatchForMode('image', toBatchInputs(files), false)}
-            onStopBatch={handleStopBatch}
+        {activePage === 'saved' ? (
+          <SavedFilesSection
+            savedExports={savedExports}
+            dailyQuota={dailyQuota}
+            nowMs={nowMs}
+            isExporting={isExporting}
+            isRefreshing={isRefreshingSaved}
+            exportProgress={exportProgress}
+            onDownloadZip={(zip) => void handleDownloadSavedZip(zip)}
+            onDownloadAllZipsInExport={(entry) => void handleDownloadAllZipsInExport(entry)}
+            onDownloadCsvsForExport={(entry) => void handleDownloadCsvsForSavedExport(entry)}
+            onRequestExtend24h={(entry) => setPendingExtendTarget(entry)}
+            onRequestDeleteExport={(entry) => setPendingDeleteTarget(entry)}
+            onRequestClearAllExports={() => setPendingDeleteTarget('all')}
+            onRefresh={() => void refreshSavedExports()}
+            onBackToExtractor={() => navigateToPage('workspace')}
           />
         ) : (
-          <VideoExportSection
-            isSignedIn={Boolean(user)}
-            files={videoFiles}
-            folderName={videoFolderName}
-            selectedPlatforms={videoSelectedPlatforms}
-            targetFormats={videoTargetFormats}
-            isProcessing={activeJobMode === 'video'}
-            canStart={canStartVideo}
-            uploadProgress={uploadProgressByMode.video}
-            onRequireAuth={() => void handleDirectGoogleLogin()}
-            onFilesSelected={handleVideoFilesSelected}
-            onClearFiles={() => clearExportSessionData('video')}
-            onTogglePlatform={handleToggleVideoPlatform}
-            onSelectAllPlatforms={handleSelectAllVideoPlatforms}
-            onToggleFormat={handleToggleVideoFormat}
-            onSelectAllFormats={handleSelectAllVideoFormats}
-            onStartBatch={() =>
-              void runBatchForMode('video', toBatchInputs(videoFiles), false)
-            }
-            onStopBatch={handleStopBatch}
-          />
-        )}
+          <>
+            <ModelPoolSection
+              isSignedIn={Boolean(user)}
+              connectedKeys={connectedKeys}
+              hasServerGeminiKey={hasServerGeminiKey}
+              useServerFallback={useServerFallback}
+              onRequireAuth={() => void handleDirectGoogleLogin()}
+              onToggleServerFallback={setUseServerFallback}
+              onAddKey={handleAddKey}
+              onRemoveKey={handleRemoveKey}
+              onToggleKey={handleToggleKey}
+              onUpdateKey={handleUpdateKey}
+            />
 
-        <DashboardSection
-          mediaMode={workspaceMode}
-          totalFiles={activeFilesCount || activeBatchTotal || activeResults.length + activeFailed.length}
-          processedCount={isVideoView ? videoProcessedCount : processedCount}
-          retriesCount={isVideoView ? videoRetriesCount : retriesCount}
-          failedCount={activeFailed.length}
-          activeModelsCount={activeModelsCount}
-          elapsedSeconds={isVideoView ? videoElapsedSeconds : elapsedSeconds}
-          isProcessing={activeJobMode === workspaceMode}
-          autoCleanSeconds={isVideoView ? videoAutoCleanSeconds : autoCleanSeconds}
-          isExporting={isExporting}
-          exportProgress={exportProgress}
-          logs={isVideoView ? videoLogs : logs}
-          results={activeResults}
-          savedZips={isVideoView ? videoSavedZips : savedZips}
-          targetFormats={isVideoView ? videoTargetFormats : targetFormats}
-          selectedPlatforms={isVideoView ? videoSelectedPlatforms : selectedPlatforms}
-          recentBatches={recentBatches}
-          onRenameAllFromTitles={() => handleRenameAllFromTitles(workspaceMode)}
-          onResetFilenamesToOriginal={() => handleResetFilenamesToOriginal(workspaceMode)}
-          onResetToOriginalFormat={() => {
-            if (isVideoView) {
-              setVideoTargetFormats(['original']);
-              persistSessionUpdate('video', { targetFormats: ['original'] }, { force: true });
-            } else {
-              setTargetFormats(['original']);
-              persistSessionUpdate('image', { targetFormats: ['original'] }, { force: true });
-            }
-          }}
-          onUpdateItemFilename={(id, newFilename) => {
-            const updater = (prev: ExtractedMetadataItem[]) =>
-              prev.map((r) => (r.id === id ? { ...r, customFilename: newFilename } : r));
-            if (isVideoView) {
-              setVideoResults((prev) => {
-                const next = updater(prev);
-                persistSessionUpdate('video', { results: next });
-                return next;
-              });
-            } else {
-              setResults((prev) => {
-                const next = updater(prev);
-                persistSessionUpdate('image', { results: next });
-                return next;
-              });
-            }
-          }}
-          onUpdateItemTitle={(id, newTitle) => {
-            const updater = (prev: ExtractedMetadataItem[]) =>
-              prev.map((r) => (r.id === id ? { ...r, title: newTitle } : r));
-            if (isVideoView) {
-              setVideoResults((prev) => {
-                const next = updater(prev);
-                persistSessionUpdate('video', { results: next });
-                return next;
-              });
-            } else {
-              setResults((prev) => {
-                const next = updater(prev);
-                persistSessionUpdate('image', { results: next });
-                return next;
-              });
-            }
-          }}
-          onRemoveResultItem={(id) => {
-            const targetList = isVideoView ? videoResults : results;
-            const targetItem = targetList.find((r) => r.id === id);
-            if (targetItem?.mediaStorageId) {
-              void deleteMediaFilesFromStorage([targetItem.mediaStorageId]);
-            }
-            const updater = (prev: ExtractedMetadataItem[]) => prev.filter((r) => r.id !== id);
-            if (isVideoView) {
-              setVideoResults((prev) => {
-                const next = updater(prev);
-                persistSessionUpdate('video', { results: next }, { force: true });
-                return next;
-              });
-            } else {
-              setResults((prev) => {
-                const next = updater(prev);
-                persistSessionUpdate('image', { results: next }, { force: true });
-                return next;
-              });
-            }
-          }}
-          onDownloadCsvs={() => void handleDownloadCsvsForMode(workspaceMode)}
-          onDownloadSavedZip={(zip) => void handleDownloadSavedZip(zip)}
-          onDownloadAllSavedZips={() => void handleDownloadAllSavedZips(workspaceMode)}
-          onRetryFailed={() =>
-            void runBatchForMode(
-              workspaceMode,
-              activeFailed.map((f) => ({
-                file: f.file.size > 0 ? f.file : undefined,
-                storageId: f.storageId,
-                name: f.file.name,
-                size: f.file.size,
-                mimeType: f.file.type,
-              })),
-              true
-            )
-          }
-          onClearSessionNow={() =>
-            clearExportSessionData(
-              workspaceMode,
-              `Deleted saved ${isVideoView ? 'video' : 'image'} ZIP and cloud session.`
-            )
-          }
-          onDeleteBatch={handleDeleteBatch}
-          onClearLogs={() => (isVideoView ? setVideoLogs([]) : setLogs([]))}
-        />
+            {/* Workspace Section Switcher: Image CSV vs Video CSV (uses shared AI Model Pool above) */}
+            <div
+              role="tablist"
+              aria-label="CSV Generator Mode"
+              className="surface-3d rounded-xl p-1.5 grid grid-cols-2 gap-1.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceMode === 'image'}
+                onClick={() => setWorkspaceMode('image')}
+                className={`py-2 px-3 rounded-lg text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  workspaceMode === 'image'
+                    ? 'btn-3d-red text-white'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.03]'
+                }`}
+              >
+                <Images className="w-4 h-4 shrink-0" />
+                <span>Image CSV</span>
+                {(files.length > 0 || results.length > 0) && (
+                  <span className="font-mono text-[11px] opacity-85">
+                    ({results.length > 0 ? results.length : files.length})
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceMode === 'video'}
+                onClick={() => setWorkspaceMode('video')}
+                className={`py-2 px-3 rounded-lg text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  workspaceMode === 'video'
+                    ? 'btn-3d-red text-white'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.03]'
+                }`}
+              >
+                <Film className="w-4 h-4 shrink-0" />
+                <span>Video CSV</span>
+                {(videoFiles.length > 0 || videoResults.length > 0) && (
+                  <span className="font-mono text-[11px] opacity-85">
+                    ({videoResults.length > 0 ? videoResults.length : videoFiles.length})
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {workspaceMode === 'image' ? (
+              <FolderExportSection
+                isSignedIn={Boolean(user)}
+                files={files}
+                folderName={folderName}
+                selectedPlatforms={selectedPlatforms}
+                targetFormats={targetFormats}
+                isProcessing={activeJobMode === 'image'}
+                canStart={canStartImage}
+                uploadProgress={uploadProgressByMode.image}
+                onRequireAuth={() => void handleDirectGoogleLogin()}
+                onFilesSelected={handleFilesSelected}
+                onClearFiles={() => clearExportSessionData('image')}
+                onTogglePlatform={handleTogglePlatform}
+                onSelectAllPlatforms={handleSelectAllPlatforms}
+                onToggleFormat={handleToggleFormat}
+                onSelectAllFormats={handleSelectAllFormats}
+                onStartBatch={() => void runBatchForMode('image', toBatchInputs(files), false)}
+                onStopBatch={handleStopBatch}
+              />
+            ) : (
+              <VideoExportSection
+                isSignedIn={Boolean(user)}
+                files={videoFiles}
+                folderName={videoFolderName}
+                selectedPlatforms={videoSelectedPlatforms}
+                targetFormats={videoTargetFormats}
+                isProcessing={activeJobMode === 'video'}
+                canStart={canStartVideo}
+                uploadProgress={uploadProgressByMode.video}
+                onRequireAuth={() => void handleDirectGoogleLogin()}
+                onFilesSelected={handleVideoFilesSelected}
+                onClearFiles={() => clearExportSessionData('video')}
+                onTogglePlatform={handleToggleVideoPlatform}
+                onSelectAllPlatforms={handleSelectAllVideoPlatforms}
+                onToggleFormat={handleToggleVideoFormat}
+                onSelectAllFormats={handleSelectAllVideoFormats}
+                onStartBatch={() =>
+                  void runBatchForMode('video', toBatchInputs(videoFiles), false)
+                }
+                onStopBatch={handleStopBatch}
+              />
+            )}
+
+            <DashboardSection
+              mediaMode={workspaceMode}
+              totalFiles={activeFilesCount || activeBatchTotal || activeResults.length + activeFailed.length}
+              processedCount={isVideoView ? videoProcessedCount : processedCount}
+              retriesCount={isVideoView ? videoRetriesCount : retriesCount}
+              failedCount={activeFailed.length}
+              activeModelsCount={activeModelsCount}
+              elapsedSeconds={isVideoView ? videoElapsedSeconds : elapsedSeconds}
+              isProcessing={activeJobMode === workspaceMode}
+              autoCleanSeconds={isVideoView ? videoAutoCleanSeconds : autoCleanSeconds}
+              isExporting={isExporting}
+              exportProgress={exportProgress}
+              logs={isVideoView ? videoLogs : logs}
+              results={activeResults}
+              savedZips={isVideoView ? videoSavedZips : savedZips}
+              savedExports={savedExports}
+              dailyQuota={dailyQuota}
+              nowMs={nowMs}
+              targetFormats={isVideoView ? videoTargetFormats : targetFormats}
+              selectedPlatforms={isVideoView ? videoSelectedPlatforms : selectedPlatforms}
+              recentBatches={recentBatches}
+              onRenameAllFromTitles={() => handleRenameAllFromTitles(workspaceMode)}
+              onResetFilenamesToOriginal={() => handleResetFilenamesToOriginal(workspaceMode)}
+              onResetToOriginalFormat={() => {
+                if (isVideoView) {
+                  setVideoTargetFormats(['original']);
+                  persistSessionUpdate('video', { targetFormats: ['original'] }, { force: true });
+                } else {
+                  setTargetFormats(['original']);
+                  persistSessionUpdate('image', { targetFormats: ['original'] }, { force: true });
+                }
+              }}
+              onUpdateItemFilename={(id, newFilename) => {
+                const updater = (prev: ExtractedMetadataItem[]) =>
+                  prev.map((r) => (r.id === id ? { ...r, customFilename: newFilename } : r));
+                if (isVideoView) {
+                  setVideoResults((prev) => {
+                    const next = updater(prev);
+                    persistSessionUpdate('video', { results: next });
+                    return next;
+                  });
+                } else {
+                  setResults((prev) => {
+                    const next = updater(prev);
+                    persistSessionUpdate('image', { results: next });
+                    return next;
+                  });
+                }
+              }}
+              onUpdateItemTitle={(id, newTitle) => {
+                const updater = (prev: ExtractedMetadataItem[]) =>
+                  prev.map((r) => (r.id === id ? { ...r, title: newTitle } : r));
+                if (isVideoView) {
+                  setVideoResults((prev) => {
+                    const next = updater(prev);
+                    persistSessionUpdate('video', { results: next });
+                    return next;
+                  });
+                } else {
+                  setResults((prev) => {
+                    const next = updater(prev);
+                    persistSessionUpdate('image', { results: next });
+                    return next;
+                  });
+                }
+              }}
+              onRemoveResultItem={(id) => {
+                const targetList = isVideoView ? videoResults : results;
+                const targetItem = targetList.find((r) => r.id === id);
+                if (targetItem?.mediaStorageId) {
+                  void deleteMediaFilesFromStorage([targetItem.mediaStorageId]);
+                }
+                const updater = (prev: ExtractedMetadataItem[]) => prev.filter((r) => r.id !== id);
+                if (isVideoView) {
+                  setVideoResults((prev) => {
+                    const next = updater(prev);
+                    persistSessionUpdate('video', { results: next }, { force: true });
+                    return next;
+                  });
+                } else {
+                  setResults((prev) => {
+                    const next = updater(prev);
+                    persistSessionUpdate('image', { results: next }, { force: true });
+                    return next;
+                  });
+                }
+              }}
+              onDownloadCsvs={() => void handleDownloadCsvsForMode(workspaceMode)}
+              onDownloadSavedZip={(zip) => void handleDownloadSavedZip(zip)}
+              onDownloadAllSavedZips={() => void handleDownloadAllSavedZips(workspaceMode)}
+              onDownloadAllSavedExportZips={(entry) => void handleDownloadAllZipsInExport(entry)}
+              onDownloadCsvsForExport={(entry) => void handleDownloadCsvsForSavedExport(entry)}
+              onRequestExtend24h={(entry) => setPendingExtendTarget(entry)}
+              onRequestDeleteExport={(entry) => setPendingDeleteTarget(entry)}
+              onOpenSavedFiles={() => navigateToPage('saved')}
+              onRetryFailed={() =>
+                void runBatchForMode(
+                  workspaceMode,
+                  activeFailed.map((f) => ({
+                    file: f.file.size > 0 ? f.file : undefined,
+                    storageId: f.storageId,
+                    name: f.file.name,
+                    size: f.file.size,
+                    mimeType: f.file.type,
+                  })),
+                  true
+                )
+              }
+              onClearSessionNow={() =>
+                clearExportSessionData(
+                  workspaceMode,
+                  `Deleted saved ${isVideoView ? 'video' : 'image'} ZIP and cloud session.`
+                )
+              }
+              onDeleteBatch={handleDeleteBatch}
+              onClearLogs={() => (isVideoView ? setVideoLogs([]) : setLogs([]))}
+            />
+          </>
+        )}
       </main>
     </div>
   );

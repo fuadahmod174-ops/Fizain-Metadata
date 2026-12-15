@@ -9,6 +9,10 @@ import {
   RotateCcw,
   AlertTriangle,
   Sparkles,
+  Archive,
+  Clock,
+  ArrowUpRight,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   resolveCsvFilename,
@@ -18,6 +22,7 @@ import {
 import type { LogEntry } from '../utils/batchRunner';
 import type { BatchRecord, TargetFormat } from '../lib/firebase';
 import type { SavedR2ZipArchive } from '../utils/r2SessionManager';
+import type { DailyExtensionQuota, SavedGeneratedExport } from '../utils/r2SavedFiles';
 
 function formatZipBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
@@ -41,6 +46,9 @@ interface DashboardSectionProps {
   logs: LogEntry[];
   results: ExtractedMetadataItem[];
   savedZips: SavedR2ZipArchive[];
+  savedExports: SavedGeneratedExport[];
+  dailyQuota: DailyExtensionQuota | null;
+  nowMs: number;
   targetFormats: TargetFormat[];
   selectedPlatforms: StockPlatformId[];
   recentBatches: BatchRecord[];
@@ -53,10 +61,26 @@ interface DashboardSectionProps {
   onDownloadCsvs: () => void;
   onDownloadSavedZip: (zip: SavedR2ZipArchive) => void;
   onDownloadAllSavedZips: () => void;
+  onDownloadAllSavedExportZips: (entry: SavedGeneratedExport) => void;
+  onDownloadCsvsForExport: (entry: SavedGeneratedExport) => void;
+  onRequestExtend24h: (entry: SavedGeneratedExport) => void;
+  onRequestDeleteExport: (entry: SavedGeneratedExport) => void;
+  onOpenSavedFiles: () => void;
   onRetryFailed: () => void;
   onClearSessionNow: () => void;
   onDeleteBatch: (batchId: string) => void;
   onClearLogs: () => void;
+}
+
+function formatRemainingTime(expiresAt: number, nowMs: number): string {
+  const sec = Math.max(0, Math.ceil((expiresAt - nowMs) / 1000));
+  const hours = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const rem = sec % 60;
+  if (hours > 0) {
+    return `${hours}h ${String(mins).padStart(2, '0')}m`;
+  }
+  return mins > 0 ? `${mins}m ${String(rem).padStart(2, '0')}s` : `${rem}s`;
 }
 
 export function DashboardSection({
@@ -74,6 +98,9 @@ export function DashboardSection({
   logs,
   results,
   savedZips,
+  savedExports,
+  dailyQuota,
+  nowMs,
   targetFormats,
   selectedPlatforms,
   recentBatches,
@@ -86,6 +113,11 @@ export function DashboardSection({
   onDownloadCsvs,
   onDownloadSavedZip,
   onDownloadAllSavedZips,
+  onDownloadAllSavedExportZips,
+  onDownloadCsvsForExport,
+  onRequestExtend24h,
+  onRequestDeleteExport,
+  onOpenSavedFiles,
   onRetryFailed,
   onClearSessionNow,
   onDeleteBatch,
@@ -295,44 +327,170 @@ export function DashboardSection({
         )}
       </div>
 
-      {/* Extracted Metadata Table (shown when results exist) */}
-      {results.length > 0 && (
-        <div className="surface-3d rounded-xl p-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+      {/* Results: Recent Generated ZIP Files + Live Extracted Metadata Table */}
+      {(results.length > 0 || savedExports.length > 0) && (
+        <div className="surface-3d rounded-xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <FileSpreadsheet className="w-4 h-4 text-red-400" />
-              <h3 className="text-sm font-bold text-white">Results ({results.length})</h3>
-              <button
-                type="button"
-                onClick={onRenameAllFromTitles}
-                title="Replace original filenames with SEO filenames from each item's AI Title in both the CSV and embedded media files"
-                className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 hover:text-white inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <Sparkles className="w-3 h-3 text-red-400" />
-                <span>Rename Files from Titles</span>
-              </button>
-              {hasCustomFilenames && (
-                <button
-                  type="button"
-                  onClick={onResetFilenamesToOriginal}
-                  className="text-[11px] text-zinc-400 hover:text-zinc-200 underline cursor-pointer"
-                >
-                  Reset Original
-                </button>
+              <h3 className="text-sm font-bold text-white">
+                Results {results.length > 0 ? `(${results.length})` : `(${savedExports.length})`}
+              </h3>
+              {results.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onRenameAllFromTitles}
+                    title="Replace original filenames with SEO filenames from each item's AI Title in both the CSV and embedded media files"
+                    className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 hover:text-white inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3 h-3 text-red-400" />
+                    <span>Rename Files from Titles</span>
+                  </button>
+                  {hasCustomFilenames && (
+                    <button
+                      type="button"
+                      onClick={onResetFilenamesToOriginal}
+                      className="text-[11px] text-zinc-400 hover:text-zinc-200 underline cursor-pointer"
+                    >
+                      Reset Original
+                    </button>
+                  )}
+                </>
               )}
             </div>
 
-            <div className="relative w-full sm:w-60">
-              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter results..."
-                className="w-full well-3d rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-red-500/70"
-              />
+            <div className="flex items-center gap-2">
+              {savedExports.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onOpenSavedFiles}
+                  className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 hover:text-white inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Archive className="w-3 h-3 text-red-400" />
+                  <span>Saved Files ({savedExports.length})</span>
+                  <ArrowUpRight className="w-3 h-3 text-zinc-400" />
+                </button>
+              )}
+
+              {results.length > 0 && (
+                <div className="relative w-full sm:w-60">
+                  <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Filter results..."
+                    className="w-full well-3d rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-red-500/70"
+                  />
+                </div>
+              )}
             </div>
           </div>
+
+          {savedExports.length > 0 && (
+            <div className="well-3d rounded-lg divide-y divide-white/6">
+              {savedExports.slice(0, 5).map((entry) => {
+                const isExtended = Boolean(entry.extended24h);
+                const quotaBlocked = Boolean(dailyQuota) && !isExtended;
+                return (
+                  <div
+                    key={entry.id}
+                    className="px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-white truncate">
+                          {entry.zips.map((z) => z.filename).join(', ')}
+                        </span>
+                        <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-white/5 text-zinc-400 font-mono">
+                          {entry.mode}
+                        </span>
+                        {isExtended && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/40 text-[10px] font-semibold text-emerald-300">
+                            <ShieldCheck className="w-2.5 h-2.5" />
+                            <span>24h</span>
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-zinc-400 font-mono tabular-nums">
+                        <span>{entry.itemCount} files</span>
+                        <span>{formatZipBytes(entry.totalSize)}</span>
+                        <span className="inline-flex items-center gap-1 text-emerald-300">
+                          <Clock className="w-3 h-3" />
+                          <span>{formatRemainingTime(entry.expiresAt, nowMs)}</span>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {!isExtended && (
+                        <button
+                          type="button"
+                          disabled={isExporting || quotaBlocked}
+                          onClick={() => onRequestExtend24h(entry)}
+                          title={
+                            quotaBlocked
+                              ? `Daily 24h extension already used today (${dailyQuota?.extendedFilename})`
+                              : 'Extend deletion time to 24 hours (1 file per day)'
+                          }
+                          className="btn-3d-dark px-2 py-1 rounded text-[11px] font-medium text-amber-300 hover:text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>{quotaBlocked ? '24h Used' : 'Extend 24h'}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={isExporting}
+                        onClick={() => onDownloadCsvsForExport(entry)}
+                        className="btn-3d-dark px-2.5 py-1 rounded text-[11px] font-medium text-zinc-200 hover:text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                      >
+                        <FileSpreadsheet className="w-3 h-3 text-red-400" />
+                        <span>CSVs</span>
+                      </button>
+
+                      {entry.zips.length === 1 ? (
+                        <button
+                          type="button"
+                          disabled={isExporting}
+                          onClick={() => onDownloadSavedZip(entry.zips[0])}
+                          className="btn-3d-red px-2.5 py-1 rounded text-[11px] font-semibold text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>{entry.zips[0].filename}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isExporting}
+                          onClick={() => onDownloadAllSavedExportZips(entry)}
+                          className="btn-3d-red px-2.5 py-1 rounded text-[11px] font-semibold text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Download {entry.zips.length} ZIPs</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={isExporting}
+                        onClick={() => onRequestDeleteExport(entry)}
+                        title="Delete saved ZIP from R2 now"
+                        className="p-1.5 rounded text-zinc-500 hover:text-red-400 cursor-pointer disabled:opacity-40"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {results.length > 0 && (
+            <>
 
           {hasStoredMedia ? (
             <div className="mb-3 rounded-lg px-3 py-2 bg-emerald-950/25 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-200">
@@ -476,19 +634,21 @@ export function DashboardSection({
               </tbody>
             </table>
           </div>
-          {filteredResults.length > visibleLimit && (
-            <div className="mt-2 flex items-center justify-between text-[11px] text-zinc-400">
-              <span>
-                Showing {visibleLimit} of {filteredResults.length} rows (all {results.length} included in CSV)
-              </span>
-              <button
-                type="button"
-                onClick={() => setVisibleLimit((v) => v + 250)}
-                className="text-red-400 hover:text-red-300 font-medium cursor-pointer"
-              >
-                Show More
-              </button>
-            </div>
+              {filteredResults.length > visibleLimit && (
+                <div className="mt-2 flex items-center justify-between text-[11px] text-zinc-400">
+                  <span>
+                    Showing {visibleLimit} of {filteredResults.length} rows (all {results.length} included in CSV)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((v) => v + 250)}
+                    className="text-red-400 hover:text-red-300 font-medium cursor-pointer"
+                  >
+                    Show More
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
