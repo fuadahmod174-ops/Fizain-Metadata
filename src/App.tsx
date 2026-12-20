@@ -2325,9 +2325,12 @@ function WorkspaceApp() {
         }
         className="flex-1 max-w-5xl w-full mx-auto px-4 py-4 space-y-4"
       >
-        <h1 className="sr-only">
-          Fizain Metadata — Free AI Image and Video Metadata Extractor and Stock CSV Generator
-        </h1>
+        {user || activePage === 'privacy' || activePage === 'terms' ? (
+          <h1 className="sr-only">
+            Fizain Metadata — Free Unlimited Metadata &amp; Free File Embed Tool by Fuad Ahmed
+            (Suleman Ahmed Fuad)
+          </h1>
+        ) : null}
         {!isOnline && offlineDismissed && (
           <div className="surface-3d rounded-xl px-3.5 py-2 border-red-500/40 flex items-center justify-between gap-2 text-xs text-red-200">
             <div className="flex items-center gap-2">
@@ -2401,6 +2404,81 @@ function WorkspaceApp() {
           />
         ) : (
           <>
+            {!user && (
+              <section
+                aria-label="About Fizain Metadata"
+                className="surface-3d rounded-2xl p-5 sm:p-6 border border-white/[0.08] space-y-4"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <img
+                      src="https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg"
+                      alt="Fizain Metadata"
+                      className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl object-contain shrink-0 bg-black/40 border border-white/10 p-1.5"
+                    />
+                    <div className="space-y-1 min-w-0">
+                      <h1 className="text-lg sm:text-xl font-extrabold tracking-tight text-white">
+                        Fizain Metadata — Free Unlimited Metadata &amp; File Embed Free
+                      </h1>
+                      <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed max-w-2xl">
+                        Generate SEO titles, descriptions, platform-safe keywords, and ready-to-upload
+                        CSVs for <strong className="text-white">thousands of images and videos for free</strong>{' '}
+                        with no file limits, plus free 5-star EXIF/IPTC/XMP file embedding in one
+                        single ZIP folder.
+                      </p>
+                      <p className="text-[11px] text-zinc-400">
+                        Built for Adobe Stock, Shutterstock, iStock / Getty, Freepik / Magnific,
+                        Vecteezy, Dreamstime &amp; Pond5 by{' '}
+                        <strong className="text-zinc-200">Fuad Ahmed</strong> (Suleman Ahmed Fuad)
+                        at{' '}
+                        <a
+                          href="https://fizainstudio.pages.dev/"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-red-400 hover:text-red-300 underline decoration-red-400/35 underline-offset-2"
+                        >
+                          Fizain Studio
+                        </a>
+                        .
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleDirectGoogleLogin()}
+                    className="btn-3d-red px-4 py-2.5 rounded-xl text-xs font-bold text-white inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Start Free with Google</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-3 border-t border-white/[0.06] text-[11px]">
+                  <div className="rounded-xl bg-black/35 border border-white/[0.06] px-3 py-2.5">
+                    <p className="font-semibold text-white">Metadata Unlimited &amp; Free</p>
+                    <p className="text-zinc-400 mt-0.5 leading-relaxed">
+                      Process thousands of files with multi-model AI failover and no monthly cap.
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-black/35 border border-white/[0.06] px-3 py-2.5">
+                    <p className="font-semibold text-white">File Embed Free (EXIF / CSV)</p>
+                    <p className="text-zinc-400 mt-0.5 leading-relaxed">
+                      Embed 5-star metadata into media files together with CSVs, or export CSV-only
+                      with original filenames.
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-black/35 border border-white/[0.06] px-3 py-2.5">
+                    <p className="font-semibold text-white">Safe Keywords &amp; Single ZIP</p>
+                    <p className="text-zinc-400 mt-0.5 leading-relaxed">
+                      Prohibited keywords filtered per platform. Saved in 1 ZIP for 2h with instant
+                      source cleanup.
+                    </p>
+                  </div>
+                </div>
+              </section>
+            )}
+
             <ModelPoolSection
               isSignedIn={Boolean(user)}
               connectedKeys={connectedKeys}
@@ -2641,8 +2719,8 @@ function WorkspaceApp() {
       <footer className="border-t border-white/[0.08] bg-[#08080a]/90 mt-8">
         <div className="max-w-5xl mx-auto px-4 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-zinc-400">
           <p className="text-center sm:text-left">
-            <span className="font-semibold text-zinc-200">Fizain Metadata</span> — a free tools
-            web app made by{' '}
+            <span className="font-semibold text-zinc-200">Fizain Metadata</span> — made by{' '}
+            <span className="text-zinc-200 font-medium">Fuad Ahmed</span> (Suleman Ahmed Fuad) at{' '}
             <a
               href="https://fizainstudio.pages.dev/"
               target="_blank"
@@ -2678,14 +2756,6 @@ function WorkspaceApp() {
               }`}
             >
               Terms of Service
-            </a>
-            <a
-              href="https://fizainstudio.pages.dev/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-white transition-colors"
-            >
-              Fizain Studio Tools
             </a>
           </nav>
         </div>

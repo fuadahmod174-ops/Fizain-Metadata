@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Layers, ArrowRight, X } from 'lucide-react';
+import { ArrowRight, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { signInWithGoogle } from '../lib/firebase';
 
@@ -49,12 +49,15 @@ export function LoginGate({ onClose, onSuccess }: LoginGateProps) {
             <X className="w-4 h-4" />
           </button>
 
-          <div className="cube-badge-3d w-10 h-10 rounded-xl flex items-center justify-center mx-auto mb-3.5">
-            <Layers className="w-5 h-5 text-white" />
-          </div>
+          <img
+            src="https://pub-0aeedf74b11f495ebe9f5f3387ba9fea.r2.dev/Fezain%20Metadata%20%20Logo-01.svg"
+            alt="Fizain Metadata"
+            className="w-12 h-12 rounded-xl object-contain mx-auto mb-3.5"
+          />
           <h2 className="text-lg font-bold tracking-tight text-white">Sign in to Fizain Metadata</h2>
           <p className="text-xs text-zinc-400 mt-1 mb-5">
-            Sign in with Google to add API keys, scan image folders, and export CSVs.
+            Free unlimited metadata &amp; free EXIF/IPTC/XMP file embedding for thousands of images
+            and videos.
           </p>
 
           {error && (
