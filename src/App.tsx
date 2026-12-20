@@ -2720,7 +2720,6 @@ function WorkspaceApp() {
         <div className="max-w-5xl mx-auto px-4 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-zinc-400">
           <p className="text-center sm:text-left">
             <span className="font-semibold text-zinc-200">Fizain Metadata</span> — made by{' '}
-            <span className="text-zinc-200 font-medium">Fuad Ahmed</span> (Suleman Ahmed Fuad) at{' '}
             <a
               href="https://fizainstudio.pages.dev/"
               target="_blank"
