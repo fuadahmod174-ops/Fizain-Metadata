@@ -21,6 +21,8 @@ interface FolderExportSectionProps {
   folderName: string;
   selectedPlatforms: StockPlatformId[];
   targetFormats: TargetFormat[];
+  includeCsv: boolean;
+  includeExif: boolean;
   isProcessing: boolean;
   canStart: boolean;
   uploadProgress?: { done: number; total: number } | null;
@@ -31,6 +33,8 @@ interface FolderExportSectionProps {
   onSelectAllPlatforms: () => void;
   onToggleFormat: (fmt: TargetFormat) => void;
   onSelectAllFormats: () => void;
+  onToggleIncludeCsv: () => void;
+  onToggleIncludeExif: () => void;
   onStartBatch: () => void;
   onStopBatch: () => void;
 }
@@ -60,6 +64,8 @@ export function FolderExportSection({
   folderName,
   selectedPlatforms,
   targetFormats,
+  includeCsv,
+  includeExif,
   isProcessing,
   canStart,
   uploadProgress,
@@ -70,6 +76,8 @@ export function FolderExportSection({
   onSelectAllPlatforms,
   onToggleFormat,
   onSelectAllFormats,
+  onToggleIncludeCsv,
+  onToggleIncludeExif,
   onStartBatch,
   onStopBatch,
 }: FolderExportSectionProps) {
@@ -167,8 +175,8 @@ export function FolderExportSection({
             {uploadProgress && uploadProgress.done < uploadProgress.total
               ? `Saving ${uploadProgress.done}/${uploadProgress.total}...`
               : files.length > 0
-                ? 'ZIP saved 1h after finish'
-                : 'ZIP kept 1h after finish'}
+                ? 'ZIP saved 2h after finish'
+                : 'ZIP kept 2h after finish'}
           </span>
         </div>
 
@@ -412,6 +420,54 @@ export function FolderExportSection({
             )}
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-white/[0.06]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-medium text-zinc-400">Output:</span>
+              <label
+                title={
+                  includeExif
+                    ? 'CSV is required when EXIF is enabled because filenames are updated'
+                    : 'Download platform CSVs using your original uploaded filenames'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer select-none ${
+                  includeCsv
+                    ? 'bg-red-600/20 border-red-500/50 text-white'
+                    : 'well-3d border-zinc-800 text-zinc-400'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={includeCsv}
+                  onChange={onToggleIncludeCsv}
+                  className="accent-red-500 w-3.5 h-3.5 cursor-pointer"
+                />
+                <span>CSV Files</span>
+              </label>
+
+              <label
+                title="Selecting EXIF also selects CSV automatically because embedded files are renamed to match SEO titles"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer select-none ${
+                  includeExif
+                    ? 'bg-red-600/20 border-red-500/50 text-white'
+                    : 'well-3d border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={includeExif}
+                  onChange={onToggleIncludeExif}
+                  className="accent-red-500 w-3.5 h-3.5 cursor-pointer"
+                />
+                <span>EXIF / Embedded Files</span>
+              </label>
+            </div>
+            <span className="text-[10px] text-zinc-500">
+              {includeExif
+                ? '1 ZIP folder (EXIF + renamed & original-name CSVs)'
+                : 'CSV only using original uploaded filenames'}
+            </span>
+          </div>
+
           <p
             className={`text-[11px] ${
               targetFormats.length > 1
@@ -421,13 +477,15 @@ export function FolderExportSection({
                   : 'text-amber-300/90'
             }`}
           >
-            {targetFormats.length > 1
-              ? `Multi-format export enabled (${targetFormats.length} formats): puts all embedded images and CSVs together inside one download folder (${targetFormats
-                  .map((f) => (f === 'original' ? 'original' : f))
-                  .join(', ')}).`
-              : targetFormats[0] === 'original'
-                ? 'Keeps each file’s original extension while automatically renaming embedded images and CSV rows to match your generated titles.'
-                : `Converts CSV and embedded image filenames to .${targetFormats[0]} in the downloaded folder.`}
+            {!includeExif
+              ? 'CSV-only mode: skips EXIF embedding and writes original uploaded filenames so direct uploads are accepted without renaming.'
+              : targetFormats.length > 1
+                ? `Multi-format export enabled (${targetFormats.length} formats): puts all embedded images and CSVs together inside one single ZIP folder (${targetFormats
+                    .map((f) => (f === 'original' ? 'original' : f))
+                    .join(', ')}).`
+                : targetFormats[0] === 'original'
+                  ? 'Keeps each file’s original extension, saves 1 single ZIP for 2h, and includes original-name CSVs in original_filenames_csv/.'
+                  : `Converts CSV and embedded image filenames to .${targetFormats[0]} inside one single ZIP folder.`}
           </p>
         </div>
       </div>

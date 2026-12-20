@@ -76,7 +76,7 @@ export function SavedFilesSection({
               </h2>
             </div>
             <p className="text-xs text-zinc-400">
-              Generated ZIP folders stay saved in R2 cloud storage for 1 hour (or 24 hours for 1
+              Generated ZIP folders stay saved in R2 cloud storage for 2 hours (or 24 hours for 1
               extended file per day) and remain here if you refresh or leave.
             </p>
             <p className="text-[11px] font-mono text-zinc-400">
@@ -144,7 +144,7 @@ export function SavedFilesSection({
             <h3 className="text-sm font-bold text-white">No Saved Generated Files</h3>
             <p className="text-xs text-zinc-400 max-w-md mx-auto">
               After extraction finishes, the generated ZIP folders will appear here with their
-              original ZIP filenames for 1 hour.
+              original ZIP filenames for 2 hours.
             </p>
           </div>
           <button
@@ -233,6 +233,7 @@ export function SavedFilesSection({
                       type="button"
                       disabled={isExporting}
                       onClick={() => onDownloadCsvsForExport(entry)}
+                      title="Download CSV files using your original uploaded filenames (for direct uploads without EXIF)"
                       className="btn-3d-dark px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-200 hover:text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
                     >
                       <FileSpreadsheet className="w-3.5 h-3.5 text-red-400" />

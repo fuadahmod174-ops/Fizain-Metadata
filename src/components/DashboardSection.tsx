@@ -51,6 +51,10 @@ interface DashboardSectionProps {
   nowMs: number;
   targetFormats: TargetFormat[];
   selectedPlatforms: StockPlatformId[];
+  includeCsv: boolean;
+  includeExif: boolean;
+  onToggleIncludeCsv: () => void;
+  onToggleIncludeExif: () => void;
   recentBatches: BatchRecord[];
   onRenameAllFromTitles: () => void;
   onResetFilenamesToOriginal: () => void;
@@ -103,6 +107,10 @@ export function DashboardSection({
   nowMs,
   targetFormats,
   selectedPlatforms,
+  includeCsv,
+  includeExif,
+  onToggleIncludeCsv,
+  onToggleIncludeExif,
   recentBatches,
   onRenameAllFromTitles,
   onResetFilenamesToOriginal,
@@ -208,7 +216,7 @@ export function DashboardSection({
               <button
                 type="button"
                 onClick={onClearSessionNow}
-                title="Generated ZIP stays saved for 1 hour — click to delete saved ZIP now"
+                title="Generated ZIP stays saved for 2 hours — click to delete saved ZIP now"
                 className="btn-3d-dark py-2 px-2.5 rounded-lg text-[11px] font-mono tabular-nums text-zinc-300 hover:text-red-300 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Trash2 className="w-3 h-3 text-red-400" />
@@ -242,6 +250,27 @@ export function DashboardSection({
               </button>
             )}
 
+            <div className="flex items-center gap-1.5 mr-1">
+              <label className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/[0.04] border border-white/10 text-[11px] text-zinc-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeCsv}
+                  onChange={onToggleIncludeCsv}
+                  className="accent-red-500 w-3 h-3 cursor-pointer"
+                />
+                <span>CSV</span>
+              </label>
+              <label className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/[0.04] border border-white/10 text-[11px] text-zinc-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeExif}
+                  onChange={onToggleIncludeExif}
+                  className="accent-red-500 w-3 h-3 cursor-pointer"
+                />
+                <span>EXIF</span>
+              </label>
+            </div>
+
             <button
               type="button"
               disabled={
@@ -267,12 +296,12 @@ export function DashboardSection({
                     ? savedZips.length > 1
                       ? `Download Saved ZIPs (${savedZips.length} parts · ${formatZipBytes(totalSavedZipBytes)})`
                       : `Download Saved ZIP (${formatZipBytes(totalSavedZipBytes)})`
-                    : hasStoredMedia || results.length === 0
-                      ? `Download Folder (${results.length} files + ${targetFormats.length * selectedPlatforms.length} CSV${
+                    : includeExif && (hasStoredMedia || results.length === 0)
+                      ? `Download ZIP (${results.length} files + ${targetFormats.length * selectedPlatforms.length} CSV${
                           targetFormats.length * selectedPlatforms.length > 1 ? 's' : ''
                         })`
                       : targetFormats.length * selectedPlatforms.length > 1
-                        ? `Download Folder (${targetFormats.length * selectedPlatforms.length} CSVs)`
+                        ? `Download CSVs (${targetFormats.length * selectedPlatforms.length} files)`
                         : `Export CSV (${results.length} rows)`}
               </span>
             </button>
@@ -495,15 +524,15 @@ export function DashboardSection({
           {hasStoredMedia ? (
             <div className="mb-3 rounded-lg px-3 py-2 bg-emerald-950/25 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-200">
               <span>
-                <strong className="font-semibold">Cloud Storage Ready:</strong> Files will package into a ZIP folder with 5-star EXIF &amp; AI-clean metadata. Uploaded source files are deleted immediately after your ZIP is generated, while the ZIP stays saved for 1 hour.
+                <strong className="font-semibold">Cloud Storage Ready:</strong> Files will package into one single ZIP folder with 5-star EXIF &amp; platform-safe metadata. Uploaded source files are deleted immediately after your ZIP is generated, while the ZIP stays saved for 2 hours.
               </span>
             </div>
           ) : savedZips.length > 0 ? (
             <div className="mb-3 rounded-lg px-3 py-2.5 bg-emerald-950/25 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-emerald-200">
               <span>
-                <strong className="font-semibold">Saved ZIP Ready (1h):</strong>{' '}
+                <strong className="font-semibold">Saved ZIP Ready (2h):</strong>{' '}
                 {savedZips.length === 1 ? savedZips[0].filename : `${savedZips.length} ZIP parts`} (
-                {formatZipBytes(totalSavedZipBytes)}) stays saved on the web for 1 hour even if you refresh. Uploaded source files were deleted.
+                {formatZipBytes(totalSavedZipBytes)}) stays saved on the web for 2 hours even if you refresh. Uploaded source files were deleted.
               </span>
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 {savedZips.map((zip) => (

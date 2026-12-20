@@ -10,6 +10,12 @@ import {
   sanitizeFilenameAgainstAiSignatures,
   stripAiSignaturesFromText,
 } from './aiSignatureSanitizer';
+import {
+  filterProhibitedKeywordsForPlatform,
+  filterUniversalProhibitedTags,
+  isProhibitedKeywordForPlatform,
+  isUniversalProhibitedTag,
+} from './prohibitedKeywords';
 
 export type StockPlatformId =
   | 'adobe_stock'
@@ -406,7 +412,11 @@ function cleanSingleLine(value: string | undefined, maxLen?: number): string {
   return typeof maxLen === 'number' ? truncateWordSafe(cleaned, maxLen) : cleaned;
 }
 
-function cleanKeywords(tags: string[], maxCount: number): string[] {
+function cleanKeywords(
+  tags: string[],
+  maxCount: number,
+  mediaMode: 'image' | 'video' = 'image'
+): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
 
@@ -420,6 +430,7 @@ function cleanKeywords(tags: string[], maxCount: number): string[] {
 
     if (cleaned.length < 2 || cleaned.length > 40) continue;
     if (isAiSignatureTag(cleaned)) continue;
+    if (isUniversalProhibitedTag(cleaned, mediaMode)) continue;
     if (seen.has(cleaned)) continue;
     seen.add(cleaned);
     result.push(cleaned);
@@ -435,7 +446,8 @@ function padKeywordsToMinimum(
   categoryFallback: string,
   mediaMode: 'image' | 'video',
   minCount: number,
-  maxCount: number
+  maxCount: number,
+  platformId?: StockPlatformId
 ): string[] {
   const result = baseKeywords.slice(0, maxCount);
   if (result.length >= minCount) return result;
@@ -444,7 +456,7 @@ function padKeywordsToMinimum(
   const fillerSource =
     mediaMode === 'video'
       ? `${titleFallback} ${categoryFallback} video footage clip motion background commercial digital creative visual scene`
-      : `${titleFallback} ${categoryFallback} stock commercial background design visual creative concept asset image`;
+      : `${titleFallback} ${categoryFallback} commercial background design visual creative concept asset modern texture composition`;
 
   const candidates = fillerSource
     .toLowerCase()
@@ -453,6 +465,8 @@ function padKeywordsToMinimum(
     .filter((w) => w.length >= 3 && w.length <= 30);
 
   for (const word of candidates) {
+    if (platformId && isProhibitedKeywordForPlatform(word, platformId, mediaMode)) continue;
+    if (!platformId && isUniversalProhibitedTag(word, mediaMode)) continue;
     if (!seen.has(word)) {
       seen.add(word);
       result.push(word);
@@ -575,6 +589,7 @@ function toCsvRow(cells: Array<string | number>, delimiter = ','): string {
 interface PrecomputedCsvRow {
   sourceItem: ExtractedMetadataItem;
   fname: string;
+  originalFname: string;
   title200: string;
   title180: string;
   title80: string;
@@ -583,10 +598,7 @@ interface PrecomputedCsvRow {
   desc300: string;
   shutterstockDesc200: string;
   descFull: string;
-  tags49: string;
-  tags50: string;
-  tags50Min7: string;
-  freepikTags: string;
+  cleanTags: string[];
   adobeCatId: number;
   shutterstockCat: string;
   rawCategory: string;
@@ -594,37 +606,76 @@ interface PrecomputedCsvRow {
   finalContentType: ExtractedMetadataItem['contentType'];
 }
 
+function buildPlatformKeywordString(
+  row: PrecomputedCsvRow,
+  platformId: StockPlatformId,
+  mediaMode: 'image' | 'video',
+  minCount: number,
+  maxCount: number
+): string {
+  const filtered = filterProhibitedKeywordsForPlatform(row.cleanTags, platformId, mediaMode);
+  const padded = padKeywordsToMinimum(
+    filtered,
+    row.titleFull,
+    row.rawCategory,
+    mediaMode,
+    minCount,
+    maxCount,
+    platformId
+  );
+  return padded.slice(0, maxCount).join(', ');
+}
+
 function precomputeCsvRows(
   items: ExtractedMetadataItem[],
   targetFormat: TargetFormat,
   mediaMode: 'image' | 'video' = 'image',
-  scrubAiFilenames = false
+  scrubAiFilenames = false,
+  useOriginalFilenames = false
 ): PrecomputedCsvRow[] {
   const isVectorFormat = mediaMode === 'image' && ['eps', 'ai', 'svg', 'pdf'].includes(targetFormat);
   const seenFilenames = new Set<string>();
+  const seenOriginalFilenames = new Set<string>();
   const rows: PrecomputedCsvRow[] = [];
 
   for (const item of items) {
     const titleFull =
       cleanSingleLine(item.title) ||
-      (mediaMode === 'video' ? 'Commercial stock video footage' : 'Commercial stock visual');
-    const resolvedName = stripUnsafeChars(resolveCsvFilename(item, targetFormat));
-    const rawFname = scrubAiFilenames
-      ? sanitizeFilenameAgainstAiSignatures(resolvedName, titleFull)
-      : resolvedName;
+      (mediaMode === 'video' ? 'Commercial video footage' : 'Commercial visual asset');
+    const resolvedOriginal = stripUnsafeChars(
+      convertFilenameExtension(
+        sanitizeFilenameSegment(item.originalFilename) || item.originalFilename,
+        targetFormat
+      )
+    );
+    const originalFname = resolvedOriginal
+      ? makeUniqueFilename(resolvedOriginal, seenOriginalFilenames)
+      : '';
+
+    const resolvedName = useOriginalFilenames
+      ? resolvedOriginal
+      : stripUnsafeChars(resolveCsvFilename(item, targetFormat));
+    const rawFname =
+      !useOriginalFilenames && scrubAiFilenames
+        ? sanitizeFilenameAgainstAiSignatures(resolvedName, titleFull)
+        : resolvedName;
     if (!rawFname) continue;
-    const fname = makeUniqueFilename(rawFname, seenFilenames);
+    const fname = useOriginalFilenames
+      ? originalFname || makeUniqueFilename(rawFname, seenFilenames)
+      : makeUniqueFilename(rawFname, seenFilenames);
 
     const descFull = cleanSingleLine(item.description || titleFull) || titleFull;
     const rawCategory = cleanSingleLine(item.category) || 'Backgrounds';
-    const cleaned50 = cleanKeywords(item.tags, 50);
-    const paddedMin5 = padKeywordsToMinimum(cleaned50, titleFull, rawCategory, mediaMode, 5, 50);
-    const paddedMin7 = padKeywordsToMinimum(cleaned50, titleFull, rawCategory, mediaMode, 7, 50);
+    const cleaned50 = filterUniversalProhibitedTags(
+      cleanKeywords(item.tags, 60, mediaMode),
+      mediaMode
+    );
     const freepikTitle100 = cleanFreepikTitle(titleFull, mediaMode);
 
     rows.push({
       sourceItem: item,
       fname,
+      originalFname: originalFname || fname,
       title200: truncateWordSafe(titleFull, 200),
       title180: truncateWordSafe(titleFull, 180),
       title80: truncateWordSafe(titleFull, 80),
@@ -633,10 +684,7 @@ function precomputeCsvRows(
       desc300: truncateWordSafe(descFull, 300),
       shutterstockDesc200: ensureShutterstockDescription(descFull, titleFull, rawCategory, mediaMode),
       descFull,
-      tags49: paddedMin5.slice(0, 49).join(', '),
-      tags50: paddedMin5.join(', '),
-      tags50Min7: paddedMin7.join(', '),
-      freepikTags: paddedMin5.join(', '),
+      cleanTags: cleaned50,
       adobeCatId: resolveAdobeCategoryId(rawCategory),
       shutterstockCat: resolveShutterstockCategory(rawCategory, mediaMode),
       rawCategory,
@@ -654,15 +702,18 @@ function precomputeCsvRows(
 function buildPlatformCsvFromPrecomputed(
   platformId: StockPlatformId,
   precomputed: PrecomputedCsvRow[],
-  mediaMode: 'image' | 'video' = 'image'
+  mediaMode: 'image' | 'video' = 'image',
+  useOriginalNameColumn = false
 ): string {
   const rows: string[] = [];
+  const pickName = (r: PrecomputedCsvRow) => (useOriginalNameColumn ? r.originalFname : r.fname);
 
   switch (platformId) {
     case 'adobe_stock': {
       rows.push(toCsvRow(['Filename', 'Title', 'Keywords', 'Category', 'Releases']));
       for (const r of precomputed) {
-        rows.push(toCsvRow([r.fname, r.title200, r.tags49, r.adobeCatId, '']));
+        const keywords = buildPlatformKeywordString(r, 'adobe_stock', mediaMode, 5, 49);
+        rows.push(toCsvRow([pickName(r), r.title200, keywords, r.adobeCatId, '']));
       }
       break;
     }
@@ -673,8 +724,9 @@ function buildPlatformCsvFromPrecomputed(
           toCsvRow(['Filename', 'Description', 'Keywords', 'Categories', 'Editorial', 'Mature Content'])
         );
         for (const r of precomputed) {
+          const keywords = buildPlatformKeywordString(r, 'shutterstock', mediaMode, 7, 50);
           rows.push(
-            toCsvRow([r.fname, r.shutterstockDesc200, r.tags50Min7, r.shutterstockCat, 'no', 'no'])
+            toCsvRow([pickName(r), r.shutterstockDesc200, keywords, r.shutterstockCat, 'no', 'no'])
           );
         }
       } else {
@@ -690,11 +742,12 @@ function buildPlatformCsvFromPrecomputed(
           ])
         );
         for (const r of precomputed) {
+          const keywords = buildPlatformKeywordString(r, 'shutterstock', mediaMode, 7, 50);
           rows.push(
             toCsvRow([
-              r.fname,
+              pickName(r),
               r.shutterstockDesc200,
-              r.tags50Min7,
+              keywords,
               r.shutterstockCat,
               'no',
               'no',
@@ -720,7 +773,8 @@ function buildPlatformCsvFromPrecomputed(
         ])
       );
       for (const r of precomputed) {
-        rows.push(toCsvRow([r.fname, '', r.title200, r.desc300, '', '', r.tags50, '']));
+        const keywords = buildPlatformKeywordString(r, 'istock', mediaMode, 5, 50);
+        rows.push(toCsvRow([pickName(r), '', r.title200, r.desc300, '', '', keywords, '']));
       }
       break;
     }
@@ -729,7 +783,8 @@ function buildPlatformCsvFromPrecomputed(
       // Freepik / Magnific Contributor: semicolon-delimited, lowercase `filename` header, <=100-char clean title, 5..50 keywords
       rows.push(toCsvRow(['filename', 'title', 'keywords', 'prompt', 'model'], ';'));
       for (const r of precomputed) {
-        rows.push(toCsvRow([r.fname, r.freepikTitle100, r.freepikTags, '', ''], ';'));
+        const keywords = buildPlatformKeywordString(r, 'freepik', mediaMode, 5, 50);
+        rows.push(toCsvRow([pickName(r), r.freepikTitle100, keywords, '', ''], ';'));
       }
       break;
     }
@@ -738,7 +793,8 @@ function buildPlatformCsvFromPrecomputed(
       // Vecteezy requires lowercase license value: 'free', 'pro', or 'editorial'
       rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'License']));
       for (const r of precomputed) {
-        rows.push(toCsvRow([r.fname, r.title200, r.desc300, r.tags50, 'free']));
+        const keywords = buildPlatformKeywordString(r, 'vecteezy', mediaMode, 5, 50);
+        rows.push(toCsvRow([pickName(r), r.title200, r.desc300, keywords, 'free']));
       }
       break;
     }
@@ -764,15 +820,16 @@ function buildPlatformCsvFromPrecomputed(
         ])
       );
       for (const r of precomputed) {
+        const keywords = buildPlatformKeywordString(r, 'dreamstime', mediaMode, 7, 50);
         rows.push(
           toCsvRow([
-            r.fname,
+            pickName(r),
             r.title180,
             r.desc300,
             '0',
             '0',
             '0',
-            r.tags50Min7,
+            keywords,
             '0',
             '1',
             '1',
@@ -793,13 +850,15 @@ function buildPlatformCsvFromPrecomputed(
         // Pond5 / General Video footage CSV format
         rows.push(toCsvRow(['originalfilename', 'title', 'description', 'keywords', 'editorial']));
         for (const r of precomputed) {
-          rows.push(toCsvRow([r.fname, r.title80, r.desc300, r.tags50, 'no']));
+          const keywords = buildPlatformKeywordString(r, 'others', mediaMode, 5, 50);
+          rows.push(toCsvRow([pickName(r), r.title80, r.desc300, keywords, 'no']));
         }
       } else {
         rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'Content Type', 'Category']));
         for (const r of precomputed) {
+          const keywords = buildPlatformKeywordString(r, 'others', mediaMode, 5, 50);
           rows.push(
-            toCsvRow([r.fname, r.titleFull, r.descFull, r.tags50, r.finalContentType, r.rawCategory])
+            toCsvRow([pickName(r), r.titleFull, r.descFull, keywords, r.finalContentType, r.rawCategory])
           );
         }
       }
@@ -834,10 +893,6 @@ export function triggerBlobDownload(filename: string, blob: Blob): void {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-function pauseMs(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 export interface GeneratedZipPayload {
   filename: string;
   blob: Blob;
@@ -846,6 +901,8 @@ export interface GeneratedZipPayload {
 
 export interface DownloadExportOptions {
   includeEmbeddedMedia?: boolean;
+  useOriginalFilenames?: boolean;
+  includeOriginalFilenameCsvs?: boolean;
   onProgress?: (done: number, total: number, currentFilename: string) => void;
   onZipGenerated?: (payload: GeneratedZipPayload) => Promise<void> | void;
 }
@@ -864,26 +921,49 @@ function buildUniqueMediaTasks(
   hasAnyStoredMedia: boolean,
   platformIds: StockPlatformId[],
   platformCatalog: StockPlatformInfo[],
-  safeBase: string
+  safeBase: string,
+  useOriginalFilenames: boolean,
+  includeOriginalFilenameCsvs: boolean
 ): {
-  csvFiles: Array<{ filename: string; content: string }>;
+  csvFiles: Array<{ filename: string; content: string; subfolder?: string }>;
   mediaTasks: MediaExportTask[];
 } {
-  const csvFiles: Array<{ filename: string; content: string }> = [];
+  const csvFiles: Array<{ filename: string; content: string; subfolder?: string }> = [];
   const mediaTasks: MediaExportTask[] = [];
   const writtenItemMediaPairs = new Set<string>();
   const writtenMediaNames = new Set<string>();
 
   for (const fmt of uniqueFormats) {
     const formatTag = fmt === 'original' ? '' : `_${fmt}`;
-    const precomputed = precomputeCsvRows(items, fmt, mediaMode, hasAnyStoredMedia);
+    const precomputed = precomputeCsvRows(
+      items,
+      fmt,
+      mediaMode,
+      hasAnyStoredMedia && !useOriginalFilenames,
+      useOriginalFilenames
+    );
+    const hasRenamedRows = precomputed.some(
+      (r) => r.fname.toLowerCase() !== r.originalFname.toLowerCase()
+    );
 
     for (const pid of platformIds) {
       const info = platformCatalog.find((p) => p.id === pid);
       const suffix = info?.fileSuffix ?? pid;
       const filename = `${safeBase}_${suffix}${formatTag}.csv`;
-      const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode);
+      const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, false);
       csvFiles.push({ filename, content });
+
+      // When EXIF embedding renames files, also provide matching CSVs with the original
+      // uploaded filenames so direct uploads without EXIF files are accepted immediately.
+      if (includeOriginalFilenameCsvs && hasAnyStoredMedia && hasRenamedRows) {
+        const origFilename = `${safeBase}_${suffix}${formatTag}_original_names.csv`;
+        const origContent = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, true);
+        csvFiles.push({
+          filename: origFilename,
+          content: origContent,
+          subfolder: 'original_filenames_csv',
+        });
+      }
     }
 
     if (hasAnyStoredMedia) {
@@ -930,7 +1010,7 @@ async function prepareEmbeddedBlobSafe(
       {
         title: task.row.titleFull,
         description: task.row.descFull,
-        tags: cleanKeywords(task.item.tags, 50),
+        tags: filterUniversalProhibitedTags(cleanKeywords(task.item.tags, 50, mediaMode), mediaMode),
         category: task.row.rawCategory,
         rating: 5,
         outputFilename: task.mediaFilename,
@@ -979,17 +1059,19 @@ export async function downloadSelectedPlatformCsvs(
   const wantsEmbeddedMedia = options?.includeEmbeddedMedia ?? true;
   const hasAnyStoredMedia =
     wantsEmbeddedMedia && items.some((item) => Boolean(item.mediaStorageId));
+  const useOriginalFilenames = options?.useOriginalFilenames ?? !hasAnyStoredMedia;
+  const includeOriginalFilenameCsvs = options?.includeOriginalFilenameCsvs ?? hasAnyStoredMedia;
 
   // Single format + single platform + no stored media -> direct .csv download
-  if (!hasAnyStoredMedia && uniqueFormats.length === 1 && platformIds.length === 1) {
+  if (!hasAnyStoredMedia && uniqueFormats.length === 1 && platformIds.length === 1 && !options?.onZipGenerated) {
     const fmt = uniqueFormats[0];
     const pid = platformIds[0];
     const formatTag = fmt === 'original' ? '' : `_${fmt}`;
     const info = platformCatalog.find((p) => p.id === pid);
     const suffix = info?.fileSuffix ?? pid;
     const filename = `${safeBase}_${suffix}${formatTag}.csv`;
-    const precomputed = precomputeCsvRows(items, fmt, mediaMode);
-    const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode);
+    const precomputed = precomputeCsvRows(items, fmt, mediaMode, false, useOriginalFilenames);
+    const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, false);
     triggerBlobDownload(filename, new Blob([content], { type: 'text/csv;charset=utf-8;' }));
     return {
       mode: 'single',
@@ -1007,49 +1089,25 @@ export async function downloadSelectedPlatformCsvs(
     hasAnyStoredMedia,
     platformIds,
     platformCatalog,
-    safeBase
+    safeBase,
+    useOriginalFilenames,
+    includeOriginalFilenameCsvs
   );
 
-  // Safe chunk budgets so 1,000+ files or multi-GB video batches never crash browser RAM
-  const MAX_ZIP_BYTES = 260 * 1024 * 1024; // 260 MB per ZIP part
-  const MAX_ZIP_FILES = 600; // 600 media files per ZIP part
-  const OVERSIZED_SINGLE_FILE_BYTES = 950 * 1024 * 1024; // >950 MB downloads directly without JSZip RAM copy
-
-  let zip = new JSZip();
-  let singleFolder = zip.folder(safeBase) || zip;
+  // Put ALL CSVs and ALL embedded media files inside ONE single ZIP folder (no _part1/_part2 splitting).
+  const zip = new JSZip();
+  const singleFolder = zip.folder(safeBase) || zip;
   for (const csv of csvFiles) {
-    singleFolder.file(csv.filename, csv.content);
+    if (csv.subfolder) {
+      const sub = singleFolder.folder(csv.subfolder) || singleFolder;
+      sub.file(csv.filename, csv.content);
+    } else {
+      singleFolder.file(csv.filename, csv.content);
+    }
   }
 
-  let partIndex = 1;
-  let hasSplitParts = false;
-  let currentZipBytes = 0;
-  let currentZipMediaCount = 0;
-  let hasEntriesInCurrentZip = csvFiles.length > 0;
   let totalEmbedded = 0;
   let completedTasks = 0;
-
-  const flushCurrentZip = async (isFinal: boolean) => {
-    if (!hasEntriesInCurrentZip) return;
-    const zipFilename =
-      !hasSplitParts && isFinal ? `${safeBase}.zip` : `${safeBase}_part${partIndex}.zip`;
-    const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-    triggerBlobDownload(zipFilename, zipBlob);
-    if (options?.onZipGenerated) {
-      await options.onZipGenerated({ filename: zipFilename, blob: zipBlob, partIndex });
-    }
-
-    if (!isFinal) {
-      hasSplitParts = true;
-      partIndex += 1;
-      zip = new JSZip();
-      singleFolder = zip.folder(safeBase) || zip;
-      currentZipBytes = 0;
-      currentZipMediaCount = 0;
-      hasEntriesInCurrentZip = false;
-      await pauseMs(350);
-    }
-  };
 
   // Process media in bounded parallel waves so packaging stays fast without spiking memory
   const WAVE_SIZE = mediaMode === 'video' ? 4 : 12;
@@ -1064,23 +1122,8 @@ export async function downloadSelectedPlatformCsvs(
 
     for (const { task, blob } of prepared) {
       if (blob) {
-        if (blob.size > OVERSIZED_SINGLE_FILE_BYTES) {
-          triggerBlobDownload(task.mediaFilename, blob);
-          totalEmbedded++;
-          await pauseMs(250);
-        } else {
-          if (
-            currentZipMediaCount > 0 &&
-            (currentZipBytes + blob.size > MAX_ZIP_BYTES || currentZipMediaCount >= MAX_ZIP_FILES)
-          ) {
-            await flushCurrentZip(false);
-          }
-          singleFolder.file(task.mediaFilename, blob);
-          currentZipBytes += blob.size;
-          currentZipMediaCount += 1;
-          hasEntriesInCurrentZip = true;
-          totalEmbedded++;
-        }
+        singleFolder.file(task.mediaFilename, blob);
+        totalEmbedded++;
       }
 
       completedTasks++;
@@ -1088,18 +1131,20 @@ export async function downloadSelectedPlatformCsvs(
     }
   }
 
-  await flushCurrentZip(true);
-
-  const summaryName = hasSplitParts
-    ? `${safeBase}_part1..${partIndex}.zip`
-    : `${safeBase}.zip`;
+  const zipFilename = `${safeBase}.zip`;
+  options?.onProgress?.(mediaTasks.length, mediaTasks.length, `Building ${zipFilename}...`);
+  const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+  triggerBlobDownload(zipFilename, zipBlob);
+  if (options?.onZipGenerated) {
+    await options.onZipGenerated({ filename: zipFilename, blob: zipBlob, partIndex: 1 });
+  }
 
   return {
     mode: 'folder',
-    downloadName: summaryName,
+    downloadName: zipFilename,
     fileCount: csvFiles.length,
     formatCount: uniqueFormats.length,
     embeddedMediaCount: totalEmbedded,
-    zipPartCount: partIndex,
+    zipPartCount: 1,
   };
 }

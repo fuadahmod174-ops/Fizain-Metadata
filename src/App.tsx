@@ -103,6 +103,7 @@ import { FolderExportSection } from './components/FolderExportSection';
 import { VideoExportSection, VIDEO_FORMAT_OPTIONS } from './components/VideoExportSection';
 import { DashboardSection } from './components/DashboardSection';
 import { SavedFilesSection } from './components/SavedFilesSection';
+import { PrivacyPolicyPage, TermsOfServicePage } from './components/LegalPages';
 
 const KEYS_STORAGE_PREFIX = 'fizainmetadata_keys_v1_';
 const LEGACY_KEYS_STORAGE_PREFIX = 'crimsonstock_keys_v1_';
@@ -236,14 +237,23 @@ function DesktopAuthHandoffScreen({ port }: { port: number }) {
   );
 }
 
-type ActivePage = 'workspace' | 'saved';
+type ActivePage = 'workspace' | 'saved' | 'privacy' | 'terms';
+
+function resolveActivePageFromHash(): ActivePage {
+  if (typeof window === 'undefined') return 'workspace';
+  const h = window.location.hash.toLowerCase();
+  if (h === '#saved-files') return 'saved';
+  if (h === '#privacy-policy' || h === '#privacy') return 'privacy';
+  if (h === '#terms-of-service' || h === '#terms') return 'terms';
+  return 'workspace';
+}
+
+const EXPORT_PREFS_STORAGE_KEY = 'fizainmetadata_export_output_v1';
 
 function WorkspaceApp() {
   const [user, setUser] = useState<User | null>(null);
   const [showLoginModal, setShowLoginModal] = useState(false);
-  const [activePage, setActivePage] = useState<ActivePage>(() =>
-    typeof window !== 'undefined' && window.location.hash === '#saved-files' ? 'saved' : 'workspace'
-  );
+  const [activePage, setActivePage] = useState<ActivePage>(resolveActivePageFromHash);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('image');
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -264,6 +274,17 @@ function WorkspaceApp() {
     'freepik',
   ]);
   const [targetFormats, setTargetFormats] = useState<TargetFormat[]>(['original']);
+  const [includeCsv, setIncludeCsv] = useState(true);
+  const [includeExif, setIncludeExif] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(EXPORT_PREFS_STORAGE_KEY);
+      if (!raw) return true;
+      const parsed = JSON.parse(raw) as { imageExif?: boolean };
+      return typeof parsed.imageExif === 'boolean' ? parsed.imageExif : true;
+    } catch {
+      return true;
+    }
+  });
   const [batchTotalFiles, setBatchTotalFiles] = useState(0);
   const [processedCount, setProcessedCount] = useState(0);
   const [retriesCount, setRetriesCount] = useState(0);
@@ -284,6 +305,17 @@ function WorkspaceApp() {
     'freepik',
   ]);
   const [videoTargetFormats, setVideoTargetFormats] = useState<VideoTargetFormat[]>(['original']);
+  const [videoIncludeCsv, setVideoIncludeCsv] = useState(true);
+  const [videoIncludeExif, setVideoIncludeExif] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(EXPORT_PREFS_STORAGE_KEY);
+      if (!raw) return true;
+      const parsed = JSON.parse(raw) as { videoExif?: boolean };
+      return typeof parsed.videoExif === 'boolean' ? parsed.videoExif : true;
+    } catch {
+      return true;
+    }
+  });
   const [videoBatchTotalFiles, setVideoBatchTotalFiles] = useState(0);
   const [videoProcessedCount, setVideoProcessedCount] = useState(0);
   const [videoRetriesCount, setVideoRetriesCount] = useState(0);
@@ -588,14 +620,74 @@ function WorkspaceApp() {
   const navigateToPage = useCallback((page: ActivePage) => {
     setActivePage(page);
     try {
-      const targetHash = page === 'saved' ? '#saved-files' : '#workspace';
+      const targetHash =
+        page === 'saved'
+          ? '#saved-files'
+          : page === 'privacy'
+            ? '#privacy-policy'
+            : page === 'terms'
+              ? '#terms-of-service'
+              : '#workspace';
       if (window.location.hash !== targetHash) {
         window.history.replaceState(null, '', targetHash);
       }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {
       // ignore history errors
     }
   }, []);
+
+  useEffect(() => {
+    const onHashChange = () => setActivePage(resolveActivePageFromHash());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        EXPORT_PREFS_STORAGE_KEY,
+        JSON.stringify({ imageExif: includeExif, videoExif: videoIncludeExif })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [includeExif, videoIncludeExif]);
+
+  const handleToggleIncludeCsv = useCallback(
+    (mode: WorkspaceMode) => {
+      const exifOn = mode === 'video' ? videoIncludeExif : includeExif;
+      if (exifOn) {
+        showToast('CSV is automatically kept selected when EXIF is enabled so renamed filenames match.');
+        if (mode === 'video') setVideoIncludeCsv(true);
+        else setIncludeCsv(true);
+        return;
+      }
+      showToast('CSV Files stays selected in CSV-only mode (uses original uploaded filenames).');
+      if (mode === 'video') setVideoIncludeCsv(true);
+      else setIncludeCsv(true);
+    },
+    [includeExif, showToast, videoIncludeExif]
+  );
+
+  const handleToggleIncludeExif = useCallback(
+    (mode: WorkspaceMode) => {
+      if (mode === 'video') {
+        setVideoIncludeExif((prev) => {
+          const next = !prev;
+          if (next) setVideoIncludeCsv(true);
+          return next;
+        });
+      } else {
+        setIncludeExif((prev) => {
+          const next = !prev;
+          if (next) setIncludeCsv(true);
+          return next;
+        });
+      }
+    },
+    []
+  );
 
   const refreshSavedExports = useCallback(async () => {
     setIsRefreshingSaved(true);
@@ -1355,10 +1447,12 @@ function WorkspaceApp() {
       return;
     }
 
+    const wantsExif = isVideo ? videoIncludeExif : includeExif;
     const hasRawMedia = exportItems.some((item) => Boolean(item.mediaStorageId));
     const currentSess = r2SessionRef.current[mode];
     const rawSessionId = currentSess?.rawSessionId || currentSess?.sessionId;
-    const shouldSaveZipToR2 = hasRawMedia;
+    const shouldEmbedMedia = wantsExif && hasRawMedia;
+    const shouldSaveZipToR2 = shouldEmbedMedia || hasRawMedia;
     const exportSessionId = shouldSaveZipToR2 ? createR2ExportSessionId(mode) : '';
     const uploadedZips: SavedR2ZipArchive[] = [];
 
@@ -1373,7 +1467,9 @@ function WorkspaceApp() {
         folder,
         mode,
         {
-          includeEmbeddedMedia: true,
+          includeEmbeddedMedia: shouldEmbedMedia,
+          useOriginalFilenames: !wantsExif,
+          includeOriginalFilenameCsvs: shouldEmbedMedia,
           onProgress: (done, total, currentFilename) => {
             setExportProgress({ done, total, currentFilename });
           },
@@ -1382,7 +1478,7 @@ function WorkspaceApp() {
                 setExportProgress({
                   done: 0,
                   total: 0,
-                  currentFilename: `Saving ${filename} to cloud (1h)...`,
+                  currentFilename: `Saving ${filename} to cloud (2h)...`,
                 });
                 const zipFile = new File([blob], filename, { type: 'application/zip' });
                 const ref = await uploadFileToR2TempSession(
@@ -1460,9 +1556,9 @@ function WorkspaceApp() {
 
       const summaryToast =
         uploadedZips.length > 0 && !options?.keepRawOnFailed
-          ? `Saved ${uploadedZips.map((z) => z.filename).join(', ')} to Saved Files for 1h. Workspace reset for your next batch.`
+          ? `Saved ${uploadedZips.map((z) => z.filename).join(', ')} to Saved Files for 2h. Workspace reset for your next batch.`
           : uploadedZips.length > 0
-            ? `Downloaded ${outcome.downloadName}${embeddedNote}. Saved ZIP on web for 1h.`
+            ? `Downloaded ${outcome.downloadName}${embeddedNote}. Saved ZIP on web for 2h.`
             : outcome.mode === 'folder'
               ? `Downloaded ${outcome.fileCount} CSVs${embeddedNote} in ${outcome.downloadName}.`
               : `Downloaded ${outcome.downloadName} to Downloads.`;
@@ -1547,9 +1643,9 @@ function WorkspaceApp() {
           entry.targetFormats,
           entry.folderName,
           entry.mode,
-          { includeEmbeddedMedia: false }
+          { includeEmbeddedMedia: false, useOriginalFilenames: true }
         );
-        showToast(`Downloaded CSVs for ${entry.zips[0]?.filename || entry.folderName}.`);
+        showToast(`Downloaded original-filename CSVs for ${entry.zips[0]?.filename || entry.folderName}.`);
       } catch (err: unknown) {
         showToast(err instanceof Error ? err.message : 'Failed to export CSVs.');
       } finally {
@@ -2048,7 +2144,7 @@ function WorkspaceApp() {
                         {pendingDeleteTarget.zips.map((z) => z.filename).join(', ')}
                       </span>{' '}
                       will be deleted immediately from R2 storage. Otherwise it auto-deletes after{' '}
-                      {pendingDeleteTarget.extended24h ? '24 hours' : '1 hour'}.
+                      {pendingDeleteTarget.extended24h ? '24 hours' : '2 hours'}.
                     </>
                   )}
                 </p>
@@ -2103,7 +2199,7 @@ function WorkspaceApp() {
                   <span className="font-mono font-semibold text-white break-all">
                     {pendingExtendTarget.zips.map((z) => z.filename).join(', ')}
                   </span>{' '}
-                  in R2 storage for 24 hours instead of auto-deleting after 1 hour. You won&apos;t
+                  in R2 storage for 24 hours instead of auto-deleting after 2 hours. You won&apos;t
                   be able to extend another file until tomorrow.
                 </p>
               </div>
@@ -2218,7 +2314,7 @@ function WorkspaceApp() {
 
       <main
         onClickCapture={
-          !user
+          !user && activePage !== 'privacy' && activePage !== 'terms'
             ? (e) => {
                 if ((e.target as HTMLElement).closest('a')) return;
                 e.preventDefault();
@@ -2276,7 +2372,17 @@ function WorkspaceApp() {
           </div>
         )}
 
-        {activePage === 'saved' ? (
+        {activePage === 'privacy' ? (
+          <PrivacyPolicyPage
+            onBack={() => navigateToPage('workspace')}
+            onNavigateLegal={(page) => navigateToPage(page)}
+          />
+        ) : activePage === 'terms' ? (
+          <TermsOfServicePage
+            onBack={() => navigateToPage('workspace')}
+            onNavigateLegal={(page) => navigateToPage(page)}
+          />
+        ) : activePage === 'saved' ? (
           <SavedFilesSection
             savedExports={savedExports}
             dailyQuota={dailyQuota}
@@ -2362,6 +2468,8 @@ function WorkspaceApp() {
                 folderName={folderName}
                 selectedPlatforms={selectedPlatforms}
                 targetFormats={targetFormats}
+                includeCsv={includeCsv}
+                includeExif={includeExif}
                 isProcessing={activeJobMode === 'image'}
                 canStart={canStartImage}
                 uploadProgress={uploadProgressByMode.image}
@@ -2372,6 +2480,8 @@ function WorkspaceApp() {
                 onSelectAllPlatforms={handleSelectAllPlatforms}
                 onToggleFormat={handleToggleFormat}
                 onSelectAllFormats={handleSelectAllFormats}
+                onToggleIncludeCsv={() => handleToggleIncludeCsv('image')}
+                onToggleIncludeExif={() => handleToggleIncludeExif('image')}
                 onStartBatch={() => void runBatchForMode('image', toBatchInputs(files), false)}
                 onStopBatch={handleStopBatch}
               />
@@ -2382,6 +2492,8 @@ function WorkspaceApp() {
                 folderName={videoFolderName}
                 selectedPlatforms={videoSelectedPlatforms}
                 targetFormats={videoTargetFormats}
+                includeCsv={videoIncludeCsv}
+                includeExif={videoIncludeExif}
                 isProcessing={activeJobMode === 'video'}
                 canStart={canStartVideo}
                 uploadProgress={uploadProgressByMode.video}
@@ -2392,6 +2504,8 @@ function WorkspaceApp() {
                 onSelectAllPlatforms={handleSelectAllVideoPlatforms}
                 onToggleFormat={handleToggleVideoFormat}
                 onSelectAllFormats={handleSelectAllVideoFormats}
+                onToggleIncludeCsv={() => handleToggleIncludeCsv('video')}
+                onToggleIncludeExif={() => handleToggleIncludeExif('video')}
                 onStartBatch={() =>
                   void runBatchForMode('video', toBatchInputs(videoFiles), false)
                 }
@@ -2419,6 +2533,10 @@ function WorkspaceApp() {
               nowMs={nowMs}
               targetFormats={isVideoView ? videoTargetFormats : targetFormats}
               selectedPlatforms={isVideoView ? videoSelectedPlatforms : selectedPlatforms}
+              includeCsv={isVideoView ? videoIncludeCsv : includeCsv}
+              includeExif={isVideoView ? videoIncludeExif : includeExif}
+              onToggleIncludeCsv={() => handleToggleIncludeCsv(workspaceMode)}
+              onToggleIncludeExif={() => handleToggleIncludeExif(workspaceMode)}
               recentBatches={recentBatches}
               onRenameAllFromTitles={() => handleRenameAllFromTitles(workspaceMode)}
               onResetFilenamesToOriginal={() => handleResetFilenamesToOriginal(workspaceMode)}
@@ -2519,6 +2637,59 @@ function WorkspaceApp() {
           </>
         )}
       </main>
+
+      <footer className="border-t border-white/[0.08] bg-[#08080a]/90 mt-8">
+        <div className="max-w-5xl mx-auto px-4 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-zinc-400">
+          <p className="text-center sm:text-left">
+            <span className="font-semibold text-zinc-200">Fizain Metadata</span> — a free tools
+            web app made by{' '}
+            <a
+              href="https://fizainstudio.pages.dev/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-red-400 hover:text-red-300 underline decoration-red-400/35 underline-offset-2"
+            >
+              Fizain Studio
+            </a>
+            .
+          </p>
+
+          <nav aria-label="Footer Legal Links" className="flex flex-wrap items-center justify-center gap-4">
+            <a
+              href="#privacy-policy"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateToPage('privacy');
+              }}
+              className={`hover:text-white transition-colors ${
+                activePage === 'privacy' ? 'text-red-400 font-medium' : ''
+              }`}
+            >
+              Privacy Policy
+            </a>
+            <a
+              href="#terms-of-service"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateToPage('terms');
+              }}
+              className={`hover:text-white transition-colors ${
+                activePage === 'terms' ? 'text-red-400 font-medium' : ''
+              }`}
+            >
+              Terms of Service
+            </a>
+            <a
+              href="https://fizainstudio.pages.dev/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-white transition-colors"
+            >
+              Fizain Studio Tools
+            </a>
+          </nav>
+        </div>
+      </footer>
     </div>
   );
 }

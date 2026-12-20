@@ -130,22 +130,22 @@ function extractErrorMessage(rawText: string, fallbackStatus: string): string {
   return rawText.slice(0, 200) || fallbackStatus;
 }
 
-const SYSTEM_PROMPT = `You are an expert microstock SEO metadata specialist for Adobe Stock, Shutterstock, iStock, and Freepik / Magnific.
+const SYSTEM_PROMPT = `You are an expert microstock SEO metadata specialist for Adobe Stock, Shutterstock, iStock, Freepik / Magnific, Vecteezy, and Dreamstime.
 Analyze the provided image and return strictly valid JSON with:
-- "title": Clear, descriptive commercial stock title (40 to 95 characters, no commas, semicolons, quotes, hashtags, brand names, and NEVER mention AI, "AI generated", "generative", or AI generator names).
-- "description": Detailed, natural commercial description describing purely the visual scene, subject, lighting, and composition (1 to 2 sentences, 90 to 200 characters; NEVER mention AI or generation tools).
-- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock keywords ordered by importance (no duplicates, no hashtags, and NEVER include "ai", "ai generated", "generative ai", or AI tool names).
+- "title": Clear, descriptive commercial stock title (40 to 95 characters, no commas, semicolons, quotes, hashtags, brand names/trademarks, and NEVER mention AI, "AI generated", "generative", or AI generator names).
+- "description": Detailed, natural commercial description describing purely the visual scene, subject, lighting, and composition (1 to 2 sentences, 90 to 200 characters; NEVER mention AI, generation tools, brand names, or stock site names).
+- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock keywords ordered by importance (no duplicates, no hashtags; STRICTLY EXCLUDE trademarked brands, competitor stock sites like Shutterstock/Adobe/Getty/iStock/Freepik/Vecteezy/Dreamstime, file formats like jpg/png/eps/svg/psd/pdf, camera brands/specs like Canon/Nikon/Sony/50mm/DSLR, promotional spam like free/royalty free/stock photo/download/watermark/best/high resolution/4k/8k, explicit/unsafe terms, and AI tool names).
 - "contentType": Exactly one of "Photo", "Illustration", "Vector", or "3D Render".
 - "category": Best matching stock category from ["Abstract", "Animals", "Architecture", "Business", "Education", "Food & Drink", "Health", "Holidays", "Industrial", "Lifestyle", "Nature", "People", "Science", "Sports", "Technology", "Transport", "Travel", "Backgrounds"].
 
 Return ONLY raw JSON without markdown fences.`;
 
-const VIDEO_SYSTEM_PROMPT = `You are an expert microstock video SEO metadata specialist for Adobe Stock, Shutterstock, iStock, Pond5, and Freepik / Magnific.
+const VIDEO_SYSTEM_PROMPT = `You are an expert microstock video SEO metadata specialist for Adobe Stock, Shutterstock, iStock, Pond5, Freepik / Magnific, Vecteezy, and Dreamstime.
 The provided image is a horizontal storyboard showing sequential keyframes (start, middle, end) from a single stock video clip.
 Analyze the subject, action, motion, camera angle/movement, lighting, and setting across the frames and return strictly valid JSON with:
-- "title": Clear, descriptive commercial stock footage title (40 to 95 characters, describing the action/motion and subject, no commas, semicolons, quotes, hashtags, brand names, and NEVER mention AI, "AI generated", or AI video tool names).
-- "description": Detailed, natural commercial footage description (1 to 2 sentences, 90 to 200 characters, mentioning action, camera framing/movement, and scene; NEVER mention AI or generation tools).
-- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock video keywords ordered by importance (include visible motion or cinematography terms like slow motion, aerial, timelapse, tracking shot, loop, background, footage where accurate; no duplicates, no hashtags, and NEVER include "ai", "ai generated", "generative ai", or AI tool names).
+- "title": Clear, descriptive commercial stock footage title (40 to 95 characters, describing the action/motion and subject, no commas, semicolons, quotes, hashtags, brand names/trademarks, and NEVER mention AI, "AI generated", or AI video tool names).
+- "description": Detailed, natural commercial footage description (1 to 2 sentences, 90 to 200 characters, mentioning action, camera framing/movement, and scene; NEVER mention AI, generation tools, brand names, or stock site names).
+- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock video keywords ordered by importance (include visible motion or cinematography terms like slow motion, aerial, timelapse, tracking shot, loop, background, footage where accurate; no duplicates, no hashtags; STRICTLY EXCLUDE trademarked brands, competitor stock sites like Shutterstock/Adobe/Getty/iStock/Freepik/Vecteezy/Dreamstime/Pond5, file formats like mp4/mov/avi/mkv, camera brands/specs like Canon/Nikon/Sony/DJI/GoPro, promotional spam like free/royalty free/stock footage/download/watermark/best, explicit/unsafe terms, and AI tool names).
 - "contentType": Exactly one of "Video", "Animation", or "3D Render".
 - "category": Best matching stock category from ["Abstract", "Animals", "Architecture", "Business", "Education", "Food & Drink", "Health", "Holidays", "Industrial", "Lifestyle", "Nature", "People", "Science", "Sports", "Technology", "Transport", "Travel", "Backgrounds"].
 
@@ -277,13 +277,13 @@ function extractJsonFromText(text: string): unknown {
 
 app.get('/robots.txt', (_req, res) => {
   res.type('text/plain').send(
-    `User-agent: *\nAllow: /\n\nSitemap: https://fizainmetadata.pages.dev/sitemap.xml\n`
+    `User-agent: *\nAllow: /\nDisallow: /api/\n\nSitemap: https://fizainmetadata.pages.dev/sitemap.xml\n`
   );
 });
 
 app.get('/sitemap.xml', (_req, res) => {
   res.type('application/xml').send(
-    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>https://fizainmetadata.pages.dev/</loc>\n    <lastmod>2026-12-12</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>1.0</priority>\n  </url>\n</urlset>\n`
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>https://fizainmetadata.pages.dev/</loc>\n    <lastmod>2026-12-20</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>1.0</priority>\n  </url>\n</urlset>\n`
   );
 });
 

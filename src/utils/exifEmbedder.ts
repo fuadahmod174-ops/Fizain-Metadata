@@ -1,5 +1,6 @@
 import type { TargetFormat } from '../lib/firebase';
 import { isAiSignatureTag, stripAiSignaturesFromText } from './aiSignatureSanitizer';
+import { isUniversalProhibitedTag } from './prohibitedKeywords';
 
 export interface EmbedMetadataInput {
   title: string;
@@ -28,7 +29,7 @@ function cleanTagList(tags: string[]): string[] {
   const out: string[] = [];
   for (const raw of tags) {
     const t = cleanText(raw).replace(/[,;"#<>|]+/g, '').trim();
-    if (!t || isAiSignatureTag(t)) continue;
+    if (!t || isAiSignatureTag(t) || isUniversalProhibitedTag(t, 'image')) continue;
     const key = t.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);

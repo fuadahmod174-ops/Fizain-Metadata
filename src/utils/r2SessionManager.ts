@@ -11,8 +11,8 @@ import {
   type StoredMediaMode,
 } from './mediaStorage';
 
-export const R2_RETENTION_MS = 60 * 60 * 1000; // 1 hour retention after processing finishes
-export const R2_RETENTION_SECONDS = 60 * 60; // 3600 seconds
+export const R2_RETENTION_MS = 2 * 60 * 60 * 1000; // 2 hours retention after processing finishes
+export const R2_RETENTION_SECONDS = 2 * 60 * 60; // 7200 seconds
 const MANIFEST_DOC_ID = '__manifest.json';
 const SESSION_POINTER_PREFIX = 'fizain_r2_session_ptr_v1_';
 const SESSION_MIRROR_PREFIX = 'fizain_r2_session_meta_v1_';
