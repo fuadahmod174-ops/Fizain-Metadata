@@ -21,9 +21,20 @@ export type StockPlatformId =
   | 'adobe_stock'
   | 'shutterstock'
   | 'istock'
+  | 'getty_images'
   | 'freepik'
   | 'vecteezy'
   | 'dreamstime'
+  | 'miricanvas'
+  | 'canva'
+  | 'rf123'
+  | 'depositphotos'
+  | 'alamy'
+  | 'pngtree'
+  | 'pikbest'
+  | 'pond5'
+  | 'envato'
+  | 'bigstock'
   | 'others';
 
 export interface StockPlatformInfo {
@@ -48,9 +59,15 @@ export const STOCK_PLATFORMS: StockPlatformInfo[] = [
   },
   {
     id: 'istock',
-    name: 'iStock / Getty',
+    name: 'iStock',
     fileSuffix: 'istock',
-    columnsSummary: 'file name, title, description, keywords, country',
+    columnsSummary: 'file name, created date, title, description, country, brief code, keywords, releases',
+  },
+  {
+    id: 'getty_images',
+    name: 'Getty Images',
+    fileSuffix: 'getty_images',
+    columnsSummary: 'file name, created date, title, description, country, brief code, keywords, releases',
   },
   {
     id: 'freepik',
@@ -71,8 +88,68 @@ export const STOCK_PLATFORMS: StockPlatformInfo[] = [
     columnsSummary: 'Filename, Image Name, Description, Category 1..3, keywords, Licenses',
   },
   {
+    id: 'miricanvas',
+    name: 'MiriCanvas',
+    fileSuffix: 'miricanvas',
+    columnsSummary: 'fileName (no extension), elementName (max 100), keywords (max 25)',
+  },
+  {
+    id: 'canva',
+    name: 'Canva',
+    fileSuffix: 'canva',
+    columnsSummary: 'filename, title, keywords, artist, locale, description',
+  },
+  {
+    id: 'rf123',
+    name: '123RF',
+    fileSuffix: '123rf',
+    columnsSummary: 'oldfilename, 123rf_filename, description, keywords, country',
+  },
+  {
+    id: 'depositphotos',
+    name: 'Depositphotos',
+    fileSuffix: 'depositphotos',
+    columnsSummary: 'Filename, Title, Description, Keywords, Categories, Editorial',
+  },
+  {
+    id: 'alamy',
+    name: 'Alamy',
+    fileSuffix: 'alamy',
+    columnsSummary: 'Filename, Caption, Keywords, Category, Date, Location, Editorial',
+  },
+  {
+    id: 'pngtree',
+    name: 'Pngtree',
+    fileSuffix: 'pngtree',
+    columnsSummary: 'Filename, Title, Description, Keywords, Category',
+  },
+  {
+    id: 'pikbest',
+    name: 'Pikbest',
+    fileSuffix: 'pikbest',
+    columnsSummary: 'Filename, Title, Description, Keywords, Category',
+  },
+  {
+    id: 'pond5',
+    name: 'Pond5',
+    fileSuffix: 'pond5',
+    columnsSummary: 'originalfilename, title, description, keywords, editorial',
+  },
+  {
+    id: 'envato',
+    name: 'Envato',
+    fileSuffix: 'envato',
+    columnsSummary: 'Filename, Title, Description, Tags',
+  },
+  {
+    id: 'bigstock',
+    name: 'Bigstock',
+    fileSuffix: 'bigstock',
+    columnsSummary: 'Filename, Description, Keywords, Category',
+  },
+  {
     id: 'others',
-    name: 'Others (123RF / General)',
+    name: 'Others (General)',
     fileSuffix: 'general_stock',
     columnsSummary: 'Filename, Title, Description, Keywords, Content Type, Category',
   },
@@ -93,9 +170,15 @@ export const STOCK_VIDEO_PLATFORMS: StockPlatformInfo[] = [
   },
   {
     id: 'istock',
-    name: 'iStock / Getty',
+    name: 'iStock',
     fileSuffix: 'istock_video',
-    columnsSummary: 'file name, created date, title, description, keywords',
+    columnsSummary: 'file name, created date, title, description, country, brief code, keywords, releases',
+  },
+  {
+    id: 'getty_images',
+    name: 'Getty Images',
+    fileSuffix: 'getty_images_video',
+    columnsSummary: 'file name, created date, title, description, country, brief code, keywords, releases',
   },
   {
     id: 'freepik',
@@ -116,9 +199,69 @@ export const STOCK_VIDEO_PLATFORMS: StockPlatformInfo[] = [
     columnsSummary: 'Filename, Image Name, Description, Category 1..3, keywords, Licenses',
   },
   {
+    id: 'miricanvas',
+    name: 'MiriCanvas',
+    fileSuffix: 'miricanvas_video',
+    columnsSummary: 'fileName (no extension), elementName (max 100), keywords (max 25)',
+  },
+  {
+    id: 'canva',
+    name: 'Canva',
+    fileSuffix: 'canva_video',
+    columnsSummary: 'filename, title, keywords, artist, locale, description',
+  },
+  {
+    id: 'rf123',
+    name: '123RF',
+    fileSuffix: '123rf_video',
+    columnsSummary: 'oldfilename, 123rf_filename, description, keywords, country',
+  },
+  {
+    id: 'depositphotos',
+    name: 'Depositphotos',
+    fileSuffix: 'depositphotos_video',
+    columnsSummary: 'Filename, Title, Description, Keywords, Categories, Editorial',
+  },
+  {
+    id: 'alamy',
+    name: 'Alamy',
+    fileSuffix: 'alamy_video',
+    columnsSummary: 'Filename, Caption, Keywords, Category, Date, Location, Editorial',
+  },
+  {
+    id: 'pngtree',
+    name: 'Pngtree',
+    fileSuffix: 'pngtree_video',
+    columnsSummary: 'Filename, Title, Description, Keywords, Category',
+  },
+  {
+    id: 'pikbest',
+    name: 'Pikbest',
+    fileSuffix: 'pikbest_video',
+    columnsSummary: 'Filename, Title, Description, Keywords, Category',
+  },
+  {
+    id: 'pond5',
+    name: 'Pond5',
+    fileSuffix: 'pond5_video',
+    columnsSummary: 'originalfilename, title, description, keywords, editorial',
+  },
+  {
+    id: 'envato',
+    name: 'Envato',
+    fileSuffix: 'envato_video',
+    columnsSummary: 'Filename, Title, Description, Tags',
+  },
+  {
+    id: 'bigstock',
+    name: 'Bigstock',
+    fileSuffix: 'bigstock_video',
+    columnsSummary: 'Filename, Description, Keywords, Category',
+  },
+  {
     id: 'others',
-    name: 'Pond5 / General',
-    fileSuffix: 'pond5_general_video',
+    name: 'Others (General)',
+    fileSuffix: 'general_video',
     columnsSummary: 'originalfilename, title, description, keywords, editorial',
   },
 ];
@@ -844,10 +987,145 @@ function buildPlatformCsvFromPrecomputed(
       break;
     }
 
+    case 'getty_images': {
+      // Getty Images ESP contributor CSV schema
+      rows.push(
+        toCsvRow([
+          'file name',
+          'created date',
+          'title',
+          'description',
+          'country',
+          'brief code',
+          'keywords',
+          'releases',
+        ])
+      );
+      for (const r of precomputed) {
+        const keywords = buildPlatformKeywordString(r, 'getty_images', mediaMode, 5, 50);
+        rows.push(toCsvRow([pickName(r), '', r.title200, r.desc300, '', '', keywords, '']));
+      }
+      break;
+    }
+
+    case 'miricanvas': {
+      // MiriCanvas DesignHub: fileName WITHOUT extension, elementName <=100 chars, 1..25 keywords
+      rows.push(toCsvRow(['fileName', 'elementName', 'keywords']));
+      for (const r of precomputed) {
+        const rawName = pickName(r);
+        const dotIdx = rawName.lastIndexOf('.');
+        const nameNoExt = dotIdx > 0 ? rawName.slice(0, dotIdx) : rawName;
+        const elementName = truncateWordSafe(
+          r.titleFull.replace(/[^\w\s-]+/g, ' ').replace(/\s+/g, ' ').trim(),
+          100
+        );
+        const keywords = buildPlatformKeywordString(r, 'miricanvas', mediaMode, 1, 25);
+        rows.push(toCsvRow([nameNoExt, elementName || r.freepikTitle100, keywords]));
+      }
+      break;
+    }
+
+    case 'canva': {
+      // Canva Contributor CSV schema
+      rows.push(toCsvRow(['filename', 'title', 'keywords', 'artist', 'locale', 'description']));
+      for (const r of precomputed) {
+        const keywords = buildPlatformKeywordString(r, 'canva', mediaMode, 5, 50);
+        rows.push(toCsvRow([pickName(r), r.title200, keywords, '', 'en', r.desc300]));
+      }
+      break;
+    }
+
+    case 'rf123': {
+      // 123RF contributor CSV schema
+      rows.push(toCsvRow(['oldfilename', '123rf_filename', 'description', 'keywords', 'country']));
+      for (const r of precomputed) {
+        const keywords = buildPlatformKeywordString(r, 'rf123', mediaMode, 5, 50);
+        rows.push(toCsvRow([pickName(r), '', r.desc300, keywords, '']));
+      }
+      break;
+    }
+
+    case 'depositphotos': {
+      // Depositphotos contributor CSV schema
+      rows.push(
+        toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'Categories', 'Editorial'])
+      );
+      for (const r of precomputed) {
+        const keywords = buildPlatformKeywordString(r, 'depositphotos', mediaMode, 5, 50);
+        rows.push(
+          toCsvRow([pickName(r), r.title200, r.desc300, keywords, r.shutterstockCat, 'no'])
+        );
+      }
+      break;
+    }
+
+    case 'alamy': {
+      // Alamy Image Manager CSV schema (first 10 keywords act as Supertags)
+      rows.push(
+        toCsvRow(['Filename', 'Caption', 'Keywords', 'Category', 'Date', 'Location', 'Editorial'])
+      );
+      for (const r of precomputed) {
+        const keywords = buildPlatformKeywordString(r, 'alamy', mediaMode, 5, 50);
+        rows.push(
+          toCsvRow([pickName(r), r.desc300, keywords, r.rawCategory, '', '', 'no'])
+        );
+      }
+      break;
+    }
+
+    case 'pngtree': {
+      // Pngtree contributor CSV schema
+      rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'Category']));
+      for (const r of precomputed) {
+        const keywords = buildPlatformKeywordString(r, 'pngtree', mediaMode, 5, 50);
+        rows.push(toCsvRow([pickName(r), r.title200, r.desc300, keywords, r.rawCategory]));
+      }
+      break;
+    }
+
+    case 'pikbest': {
+      // Pikbest contributor CSV schema
+      rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'Category']));
+      for (const r of precomputed) {
+        const keywords = buildPlatformKeywordString(r, 'pikbest', mediaMode, 5, 50);
+        rows.push(toCsvRow([pickName(r), r.title200, r.desc300, keywords, r.rawCategory]));
+      }
+      break;
+    }
+
+    case 'pond5': {
+      // Pond5 contributor CSV schema
+      rows.push(toCsvRow(['originalfilename', 'title', 'description', 'keywords', 'editorial']));
+      for (const r of precomputed) {
+        const keywords = buildPlatformKeywordString(r, 'pond5', mediaMode, 5, 50);
+        rows.push(toCsvRow([pickName(r), r.title80, r.desc300, keywords, 'no']));
+      }
+      break;
+    }
+
+    case 'envato': {
+      // Envato Elements / Market contributor CSV schema
+      rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Tags']));
+      for (const r of precomputed) {
+        const keywords = buildPlatformKeywordString(r, 'envato', mediaMode, 5, 50);
+        rows.push(toCsvRow([pickName(r), r.title200, r.desc300, keywords]));
+      }
+      break;
+    }
+
+    case 'bigstock': {
+      // Bigstock contributor CSV schema
+      rows.push(toCsvRow(['Filename', 'Description', 'Keywords', 'Category']));
+      for (const r of precomputed) {
+        const keywords = buildPlatformKeywordString(r, 'bigstock', mediaMode, 5, 50);
+        rows.push(toCsvRow([pickName(r), r.desc300, keywords, r.shutterstockCat]));
+      }
+      break;
+    }
+
     case 'others':
     default: {
       if (mediaMode === 'video') {
-        // Pond5 / General Video footage CSV format
         rows.push(toCsvRow(['originalfilename', 'title', 'description', 'keywords', 'editorial']));
         for (const r of precomputed) {
           const keywords = buildPlatformKeywordString(r, 'others', mediaMode, 5, 50);

@@ -10,9 +10,20 @@ export type StockPlatformKey =
   | 'adobe_stock'
   | 'shutterstock'
   | 'istock'
+  | 'getty_images'
   | 'freepik'
   | 'vecteezy'
   | 'dreamstime'
+  | 'miricanvas'
+  | 'canva'
+  | 'rf123'
+  | 'depositphotos'
+  | 'alamy'
+  | 'pngtree'
+  | 'pikbest'
+  | 'pond5'
+  | 'envato'
+  | 'bigstock'
   | 'others';
 
 const normalize = (value: string): string =>
@@ -48,6 +59,11 @@ const UNIVERSAL_PROHIBITED_EXACT = new Set<string>([
   'depositphotos',
   'envato',
   'envato elements',
+  'miricanvas',
+  'pngtree',
+  'pikbest',
+  'bigstock',
+  'bigstockphoto',
   'unsplash',
   'pexels',
   'pixabay',
@@ -435,6 +451,142 @@ const PLATFORM_EXTRA_PROHIBITED: Record<StockPlatformKey, Set<string>> = {
     'ai generated',
     'generative ai',
   ]),
+  getty_images: new Set<string>([
+    ...TECHNICAL_FORMAT_AND_GEAR_TERMS,
+    'high resolution',
+    'high quality',
+    'royalty',
+    'editorial',
+    'premium',
+    'exclusive',
+    'best',
+    'nice',
+    'amazing',
+    'awesome',
+    'masterpiece',
+    'image',
+    'photo',
+    'picture',
+  ]),
+  miricanvas: new Set<string>([
+    ...TECHNICAL_FORMAT_AND_GEAR_TERMS,
+    'high resolution',
+    'high quality',
+    'best',
+    'nice',
+    'amazing',
+    'awesome',
+    'masterpiece',
+    'trending',
+    'freebie',
+    'freebies',
+  ]),
+  canva: new Set<string>([
+    ...TECHNICAL_FORMAT_AND_GEAR_TERMS,
+    'high resolution',
+    'high quality',
+    'best',
+    'nice',
+    'amazing',
+    'awesome',
+    'masterpiece',
+    'trending',
+    'freebie',
+    'canva pro',
+    'canva template',
+  ]),
+  rf123: new Set<string>([
+    ...TECHNICAL_FORMAT_AND_GEAR_TERMS,
+    'high resolution',
+    'high quality',
+    'best',
+    'nice',
+    'amazing',
+    'awesome',
+    'masterpiece',
+    'trending',
+    'rf',
+    'stock',
+  ]),
+  depositphotos: new Set<string>([
+    ...TECHNICAL_FORMAT_AND_GEAR_TERMS,
+    'high resolution',
+    'high quality',
+    'best',
+    'nice',
+    'amazing',
+    'awesome',
+    'masterpiece',
+    'trending',
+    'editorial',
+  ]),
+  alamy: new Set<string>([
+    ...TECHNICAL_FORMAT_AND_GEAR_TERMS,
+    ...RESOLUTION_AND_FILLER_TERMS,
+    'stock',
+    'rights managed',
+    'rm',
+    'rf',
+    'royalty',
+  ]),
+  pngtree: new Set<string>([
+    ...TECHNICAL_FORMAT_AND_GEAR_TERMS,
+    'high resolution',
+    'high quality',
+    'best',
+    'nice',
+    'amazing',
+    'awesome',
+    'masterpiece',
+    'freebie',
+    'freebies',
+    'transparent png',
+  ]),
+  pikbest: new Set<string>([
+    ...TECHNICAL_FORMAT_AND_GEAR_TERMS,
+    'high resolution',
+    'high quality',
+    'best',
+    'nice',
+    'amazing',
+    'awesome',
+    'masterpiece',
+    'freebie',
+    'freebies',
+  ]),
+  pond5: new Set<string>([
+    ...TECHNICAL_FORMAT_AND_GEAR_TERMS,
+    'high resolution',
+    'high quality',
+    'best',
+    'nice',
+    'amazing',
+    'awesome',
+    'masterpiece',
+    'trending',
+    'editorial',
+  ]),
+  envato: new Set<string>([
+    ...TECHNICAL_FORMAT_AND_GEAR_TERMS,
+    'high resolution',
+    'high quality',
+    'best',
+    'nice',
+    'amazing',
+    'awesome',
+    'masterpiece',
+    'trending',
+    'envato market',
+    'graphicriver',
+    'videohive',
+    'photodune',
+  ]),
+  bigstock: new Set<string>([
+    ...TECHNICAL_FORMAT_AND_GEAR_TERMS,
+    ...RESOLUTION_AND_FILLER_TERMS,
+    'stock',
+    'editorial',
+  ]),
   others: new Set<string>([
     ...TECHNICAL_FORMAT_AND_GEAR_TERMS,
     'high resolution',
@@ -464,7 +616,7 @@ const VIDEO_ALLOWED_RESOLUTION_TAGS = new Set<string>([
 ]);
 
 const SUBSTRING_TRADEMARK_PATTERNS: RegExp[] = [
-  /\b(shutterstock|istock(?:photo)?|getty\s?images?|adobe\s?stock|freepik|vecteezy|dreamstime|123rf|pond5|alamy|depositphotos|envato)\b/i,
+  /\b(shutterstock|istock(?:photo)?|getty\s?images?|adobe\s?stock|freepik|vecteezy|dreamstime|123rf|pond5|alamy|depositphotos|envato|miricanvas|pngtree|pikbest|bigstock(?:photo)?|canva)\b/i,
   /\b(royalty[\s-]?free|copyright[\s-]?free|free\s+download|no\s+watermark|stock\s+(?:photo|image|vector|footage|video))\b/i,
   /\b(watermark(?:ed)?|midjourney|dall[\s-]?e|stable\s+diffusion|chatgpt|openai)\b/i,
   /\b(nsfw|porn(?:ography)?|xxx|erotic|fetish|swastika|nazi|terroris[mt])\b/i,

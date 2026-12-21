@@ -326,8 +326,9 @@ export const TermsOfServicePage: React.FC<LegalPageProps> = ({ onBack, onNavigat
             Fizain Metadata is a browser-accessible productivity tool that helps stock photography,
             illustration, vector, and video contributors generate SEO titles, descriptions,
             categories, marketplace-formatted CSV files, and embedded EXIF/IPTC/XMP metadata for
-            platforms such as Adobe Stock, Shutterstock, iStock / Getty, Freepik / Magnific,
-            Vecteezy, Dreamstime, and others.
+            platforms such as Adobe Stock, Shutterstock, iStock, Getty Images, Freepik / Magnific,
+            Vecteezy, Dreamstime, MiriCanvas, Canva, 123RF, Depositphotos, Alamy, Pngtree, Pikbest,
+            Pond5, Envato, Bigstock, and others.
           </p>
         </section>
 

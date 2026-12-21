@@ -344,7 +344,7 @@ export function FolderExportSection({
                   type="button"
                   title={`${platform.name} — ${platform.columnsSummary}`}
                   onClick={() => onTogglePlatform(platform.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium text-left flex items-center justify-between gap-1.5 transition-all cursor-pointer ${
+                  className={`px-2 py-1.5 rounded-lg text-[11px] font-medium text-left flex items-center justify-between gap-1 transition-all cursor-pointer ${
                     active
                       ? 'bg-red-600/20 border border-red-500/60 text-white'
                       : 'well-3d text-zinc-400 hover:text-zinc-200'

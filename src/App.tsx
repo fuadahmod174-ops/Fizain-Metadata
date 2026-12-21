@@ -154,9 +154,20 @@ const ALL_PLATFORMS: StockPlatformId[] = [
   'adobe_stock',
   'shutterstock',
   'istock',
+  'getty_images',
   'freepik',
   'vecteezy',
   'dreamstime',
+  'miricanvas',
+  'canva',
+  'rf123',
+  'depositphotos',
+  'alamy',
+  'pngtree',
+  'pikbest',
+  'pond5',
+  'envato',
+  'bigstock',
   'others',
 ];
 
@@ -249,9 +260,18 @@ function resolveActivePageFromHash(): ActivePage {
 }
 
 const EXPORT_PREFS_STORAGE_KEY = 'fizainmetadata_export_output_v1';
+const AUTH_HINT_STORAGE_KEY = 'fizainmetadata_was_signed_in_v1';
 
 function WorkspaceApp() {
   const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [hasCachedAuthHint, setHasCachedAuthHint] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(AUTH_HINT_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [activePage, setActivePage] = useState<ActivePage>(resolveActivePageFromHash);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('image');
@@ -449,7 +469,14 @@ function WorkspaceApp() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
+      setAuthReady(true);
       if (currentUser) {
+        setHasCachedAuthHint(true);
+        try {
+          localStorage.setItem(AUTH_HINT_STORAGE_KEY, '1');
+        } catch {
+          // ignore storage errors
+        }
         setShowLoginModal(false);
 
         let localCached: ConnectedKey[] = [];
@@ -545,6 +572,12 @@ function WorkspaceApp() {
           setDailyQuota(quota);
         });
       } else {
+        setHasCachedAuthHint(false);
+        try {
+          localStorage.removeItem(AUTH_HINT_STORAGE_KEY);
+        } catch {
+          // ignore storage errors
+        }
         setConnectedKeys([]);
         setRecentBatches([]);
         void Promise.all([loadSavedExportsFromR2(undefined), loadDailyQuotaFromR2(undefined)]).then(
@@ -2063,6 +2096,8 @@ function WorkspaceApp() {
   const activeBatchTotal = isVideoView ? videoBatchTotalFiles : batchTotalFiles;
 
   const hasAnySavedResults = results.length > 0 || videoResults.length > 0;
+  const showSignedOutUi = authReady ? !user : !hasCachedAuthHint;
+  const showAuthPendingPlaceholder = !authReady && hasCachedAuthHint;
 
   return (
     <div className="min-h-screen bg-obsidian-grid flex flex-col">
@@ -2292,13 +2327,26 @@ function WorkspaceApp() {
               </div>
               <button
                 type="button"
-                onClick={() => signOutUser()}
+                onClick={() => {
+                  setHasCachedAuthHint(false);
+                  try {
+                    localStorage.removeItem(AUTH_HINT_STORAGE_KEY);
+                  } catch {
+                    // ignore storage errors
+                  }
+                  void signOutUser();
+                }}
                 className="btn-3d-dark px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <LogOut className="w-3 h-3 text-red-400" />
                 <span>Sign Out</span>
               </button>
             </div>
+          ) : showAuthPendingPlaceholder ? (
+            <div
+              aria-hidden="true"
+              className="h-8 w-24 rounded-lg bg-white/[0.06] border border-white/[0.08] animate-pulse shrink-0"
+            />
           ) : (
             <button
               type="button"
@@ -2314,7 +2362,7 @@ function WorkspaceApp() {
 
       <main
         onClickCapture={
-          !user && activePage !== 'privacy' && activePage !== 'terms'
+          authReady && !user && activePage !== 'privacy' && activePage !== 'terms'
             ? (e) => {
                 if ((e.target as HTMLElement).closest('a')) return;
                 e.preventDefault();
@@ -2325,7 +2373,7 @@ function WorkspaceApp() {
         }
         className="flex-1 max-w-5xl w-full mx-auto px-4 py-4 space-y-4"
       >
-        {user || activePage === 'privacy' || activePage === 'terms' ? (
+        {!showSignedOutUi || activePage === 'privacy' || activePage === 'terms' ? (
           <h1 className="sr-only">
             Fizain Metadata — Free Unlimited Metadata &amp; Free File Embed Tool by Fuad Ahmed
             (Suleman Ahmed Fuad)
@@ -2404,7 +2452,7 @@ function WorkspaceApp() {
           />
         ) : (
           <>
-            {!user && (
+            {showSignedOutUi && (
               <section
                 aria-label="About Fizain Metadata"
                 className="surface-3d rounded-2xl p-5 sm:p-6 border border-white/[0.08] space-y-4"
@@ -2427,8 +2475,9 @@ function WorkspaceApp() {
                         single ZIP folder.
                       </p>
                       <p className="text-[11px] text-zinc-400">
-                        Built for Adobe Stock, Shutterstock, iStock / Getty, Freepik / Magnific,
-                        Vecteezy, Dreamstime &amp; Pond5 by{' '}
+                        Built for Adobe Stock, Shutterstock, iStock, Getty Images, Freepik / Magnific,
+                        Vecteezy, Dreamstime, MiriCanvas, Canva, 123RF, Depositphotos, Alamy, Pngtree,
+                        Pikbest, Pond5, Envato &amp; Bigstock by{' '}
                         <strong className="text-zinc-200">Fuad Ahmed</strong> (Suleman Ahmed Fuad)
                         at{' '}
                         <a
@@ -2480,7 +2529,7 @@ function WorkspaceApp() {
             )}
 
             <ModelPoolSection
-              isSignedIn={Boolean(user)}
+              isSignedIn={Boolean(user) || showAuthPendingPlaceholder}
               connectedKeys={connectedKeys}
               hasServerGeminiKey={hasServerGeminiKey}
               useServerFallback={useServerFallback}
@@ -2541,7 +2590,7 @@ function WorkspaceApp() {
 
             {workspaceMode === 'image' ? (
               <FolderExportSection
-                isSignedIn={Boolean(user)}
+                isSignedIn={Boolean(user) || showAuthPendingPlaceholder}
                 files={files}
                 folderName={folderName}
                 selectedPlatforms={selectedPlatforms}
@@ -2565,7 +2614,7 @@ function WorkspaceApp() {
               />
             ) : (
               <VideoExportSection
-                isSignedIn={Boolean(user)}
+                isSignedIn={Boolean(user) || showAuthPendingPlaceholder}
                 files={videoFiles}
                 folderName={videoFolderName}
                 selectedPlatforms={videoSelectedPlatforms}
