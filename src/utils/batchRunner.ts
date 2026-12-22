@@ -699,6 +699,7 @@ export async function runHighSpeedBatch(params: {
             tags: payload.metadata.tags,
             contentType: payload.metadata.contentType,
             category: payload.metadata.category,
+            category2: payload.metadata.category2,
             modelUsed: payload.modelUsed || activeKey.modelId,
             attempts: totalTries,
           };

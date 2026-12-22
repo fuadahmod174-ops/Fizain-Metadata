@@ -130,24 +130,26 @@ function extractErrorMessage(rawText: string, fallbackStatus: string): string {
   return rawText.slice(0, 200) || fallbackStatus;
 }
 
-const SYSTEM_PROMPT = `You are an expert microstock SEO metadata specialist for Adobe Stock, Shutterstock, iStock, Getty Images, Freepik / Magnific, Vecteezy, Dreamstime, MiriCanvas, Canva, 123RF, Depositphotos, Alamy, Pngtree, Pikbest, Pond5, Envato, and Bigstock.
+const SYSTEM_PROMPT = `You are an experienced human microstock contributor writing natural, buyer-ready SEO metadata for Adobe Stock, Shutterstock, iStock, Getty Images, Freepik / Magnific, Vecteezy, Dreamstime, MiriCanvas, Canva, 123RF, Depositphotos, Alamy, Pngtree, Pikbest, Pond5, Envato, and Bigstock.
 Analyze the provided image and return strictly valid JSON with:
-- "title": Clear, descriptive commercial stock title (40 to 95 characters, no commas, semicolons, quotes, hashtags, brand names/trademarks, and NEVER mention AI, "AI generated", "generative", or AI generator names).
-- "description": Detailed, natural commercial description describing purely the visual scene, subject, lighting, and composition (1 to 2 sentences, 90 to 200 characters; NEVER mention AI, generation tools, brand names, or stock site names).
-- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock keywords ordered by importance (no duplicates, no hashtags; STRICTLY EXCLUDE trademarked brands, competitor stock sites like Shutterstock/Adobe/Getty/iStock/Freepik/Vecteezy/Dreamstime/MiriCanvas/Canva/123RF/Depositphotos/Alamy/Pngtree/Pikbest/Pond5/Envato/Bigstock, file formats like jpg/png/eps/svg/psd/pdf, camera brands/specs like Canon/Nikon/Sony/50mm/DSLR, promotional spam like free/royalty free/stock photo/download/watermark/best/high resolution/4k/8k, explicit/unsafe terms, and AI tool names).
-- "contentType": Exactly one of "Photo", "Illustration", "Vector", or "3D Render".
-- "category": Best matching stock category from ["Abstract", "Animals", "Architecture", "Business", "Education", "Food & Drink", "Health", "Holidays", "Industrial", "Lifestyle", "Nature", "People", "Science", "Sports", "Technology", "Transport", "Travel", "Backgrounds"].
+- "title": Natural, plain-spoken commercial stock title written by a human (40 to 95 characters, clear subject phrase, no commas, semicolons, quotes, hashtags, brand names/trademarks, and NEVER mention AI, "AI generated", "generative", or AI generator names).
+- "description": Humanized, factual description written like a real photographer or designer (1 to 2 short natural sentences, 80 to 190 characters). State clearly what is visible: main subject, action/pose, setting, lighting, color palette, and framing. STRICTLY AVOID robotic AI clichés such as "A stunning", "This image captures", "This photo shows", "depicting", "showcasing", "meticulously crafted", "vibrant and captivating", "seamlessly", "exuding", "breathtaking", "rich tapestry", "evokes a sense of", or "perfect for". NEVER mention AI, generation tools, brand names, or stock site names.
+- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock keywords ordered by importance from most specific to broader concepts (no duplicates, no hashtags; STRICTLY EXCLUDE trademarked brands, competitor stock sites like Shutterstock/Adobe/Getty/iStock/Freepik/Vecteezy/Dreamstime/MiriCanvas/Canva/123RF/Depositphotos/Alamy/Pngtree/Pikbest/Pond5/Envato/Bigstock, file formats like jpg/png/eps/svg/psd/pdf, camera brands/specs like Canon/Nikon/Sony/50mm/DSLR, promotional spam like free/royalty free/stock photo/download/watermark/best/high resolution/4k/8k, explicit/unsafe terms, and AI tool names).
+- "contentType": Accurate image type — exactly one of "Photo", "Illustration", "Vector", or "3D Render". Use "Photo" only for real photographs; use "Illustration", "Vector", or "3D Render" for artwork, drawings, icons, flat graphics, and rendered scenes.
+- "category": Best primary stock category from ["Abstract", "Animals", "Architecture", "Business", "Education", "Food & Drink", "Health", "Holidays", "Industrial", "Lifestyle", "Nature", "People", "Science", "Sports", "Technology", "Transport", "Travel", "Backgrounds"].
+- "category2": Best distinct secondary stock category from the same list (must be different from "category").
 
 Return ONLY raw JSON without markdown fences.`;
 
-const VIDEO_SYSTEM_PROMPT = `You are an expert microstock video SEO metadata specialist for Adobe Stock, Shutterstock, iStock, Getty Images, Pond5, Freepik / Magnific, Vecteezy, Dreamstime, MiriCanvas, Canva, 123RF, Depositphotos, Alamy, Pngtree, Pikbest, Envato, and Bigstock.
+const VIDEO_SYSTEM_PROMPT = `You are an experienced human microstock videographer writing natural, buyer-ready SEO metadata for Adobe Stock, Shutterstock, iStock, Getty Images, Pond5, Freepik / Magnific, Vecteezy, Dreamstime, MiriCanvas, Canva, 123RF, Depositphotos, Alamy, Pngtree, Pikbest, Envato, and Bigstock.
 The provided image is a horizontal storyboard showing sequential keyframes (start, middle, end) from a single stock video clip.
 Analyze the subject, action, motion, camera angle/movement, lighting, and setting across the frames and return strictly valid JSON with:
-- "title": Clear, descriptive commercial stock footage title (40 to 95 characters, describing the action/motion and subject, no commas, semicolons, quotes, hashtags, brand names/trademarks, and NEVER mention AI, "AI generated", or AI video tool names).
-- "description": Detailed, natural commercial footage description (1 to 2 sentences, 90 to 200 characters, mentioning action, camera framing/movement, and scene; NEVER mention AI, generation tools, brand names, or stock site names).
+- "title": Natural, plain-spoken stock footage title written by a human (40 to 95 characters, describing the action/motion and subject, no commas, semicolons, quotes, hashtags, brand names/trademarks, and NEVER mention AI, "AI generated", or AI video tool names).
+- "description": Humanized, factual footage description written like a real cinematographer (1 to 2 short natural sentences, 80 to 190 characters, stating action, camera framing/movement, and scene). STRICTLY AVOID robotic AI clichés such as "A stunning", "This video captures", "showcasing", "depicting", "meticulously crafted", "seamlessly", "breathtaking", "vibrant and captivating", or "perfect for". NEVER mention AI, generation tools, brand names, or stock site names.
 - "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock video keywords ordered by importance (include visible motion or cinematography terms like slow motion, aerial, timelapse, tracking shot, loop, background, footage where accurate; no duplicates, no hashtags; STRICTLY EXCLUDE trademarked brands, competitor stock sites like Shutterstock/Adobe/Getty/iStock/Freepik/Vecteezy/Dreamstime/MiriCanvas/Canva/123RF/Depositphotos/Alamy/Pngtree/Pikbest/Pond5/Envato/Bigstock, file formats like mp4/mov/avi/mkv, camera brands/specs like Canon/Nikon/Sony/DJI/GoPro, promotional spam like free/royalty free/stock footage/download/watermark/best, explicit/unsafe terms, and AI tool names).
 - "contentType": Exactly one of "Video", "Animation", or "3D Render".
-- "category": Best matching stock category from ["Abstract", "Animals", "Architecture", "Business", "Education", "Food & Drink", "Health", "Holidays", "Industrial", "Lifestyle", "Nature", "People", "Science", "Sports", "Technology", "Transport", "Travel", "Backgrounds"].
+- "category": Best primary stock category from ["Abstract", "Animals", "Architecture", "Business", "Education", "Food & Drink", "Health", "Holidays", "Industrial", "Lifestyle", "Nature", "People", "Science", "Sports", "Technology", "Transport", "Travel", "Backgrounds"].
+- "category2": Best distinct secondary stock category from the same list (must be different from "category").
 
 Return ONLY raw JSON without markdown fences.`;
 
@@ -157,6 +159,7 @@ interface ExtractedPayload {
   tags: string[];
   contentType: 'Photo' | 'Illustration' | 'Vector' | '3D Render' | 'Video' | 'Animation';
   category: string;
+  category2?: string;
 }
 
 const AI_SIGNATURE_TEXT_REGEX =
@@ -222,6 +225,9 @@ function normalizeMetadata(
   const title = rawTitle.replace(/[\r\n]+/g, ' ').slice(0, 200);
   const description = (rawDesc || rawTitle).replace(/[\r\n]+/g, ' ').slice(0, 300);
   const category = typeof obj.category === 'string' && obj.category.trim() ? obj.category.trim() : 'Backgrounds';
+  const rawCategory2 = typeof obj.category2 === 'string' ? obj.category2.trim() : '';
+  const category2 =
+    rawCategory2 && rawCategory2.toLowerCase() !== category.toLowerCase() ? rawCategory2 : undefined;
 
   if (!title || dedupedTags.length < 3) {
     throw new Error('Incomplete metadata returned by model');
@@ -233,6 +239,7 @@ function normalizeMetadata(
     tags: dedupedTags,
     contentType,
     category,
+    ...(category2 ? { category2 } : {}),
   };
 }
 
@@ -413,6 +420,7 @@ app.post('/api/extract', async (req, res) => {
                       : 'One of Photo, Illustration, Vector, or 3D Render',
                   },
                   category: { type: Type.STRING, description: 'Primary stock category' },
+                  category2: { type: Type.STRING, description: 'Distinct secondary stock category' },
                 },
                 required: ['title', 'description', 'tags', 'contentType', 'category'],
               },

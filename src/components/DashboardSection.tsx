@@ -580,11 +580,20 @@ export function DashboardSection({
               <span>
                 Exporting <strong className="font-semibold">{targetFormats.length} formats</strong> together in one download folder:{' '}
                 <span className="font-mono">
-                  {targetFormats.map((f) => (f === 'original' ? 'original' : `.${f}`)).join(' · ')}
+                  {targetFormats
+                    .map((f) => (f === 'original' ? (mediaMode === 'image' ? 'Jpg/Jpeg' : 'Original') : `.${f}`))
+                    .join(' · ')}
                 </span>
               </span>
               <span className="text-zinc-400">
-                Table previewing: <strong className="font-mono text-zinc-200">{primaryFormat === 'original' ? 'Original' : `.${primaryFormat}`}</strong>
+                Table previewing:{' '}
+                <strong className="font-mono text-zinc-200">
+                  {primaryFormat === 'original'
+                    ? mediaMode === 'image'
+                      ? 'Jpg/Jpeg'
+                      : 'Original'
+                    : `.${primaryFormat}`}
+                </strong>
               </span>
             </div>
           )}

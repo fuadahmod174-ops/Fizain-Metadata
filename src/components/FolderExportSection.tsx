@@ -40,7 +40,7 @@ interface FolderExportSectionProps {
 }
 
 const FORMAT_OPTIONS: Array<{ id: TargetFormat; label: string }> = [
-  { id: 'original', label: 'Original' },
+  { id: 'original', label: 'Jpg/Jpeg' },
   { id: 'eps', label: '.eps' },
   { id: 'ai', label: '.ai' },
   { id: 'svg', label: '.svg' },
@@ -373,7 +373,7 @@ export function FolderExportSection({
                   onClick={onSelectAllFormats}
                   className="text-[11px] font-medium text-red-400 hover:text-red-300 cursor-pointer whitespace-nowrap"
                 >
-                  {targetFormats.length === FORMAT_OPTIONS.length ? 'Original Only' : 'Select All'}
+                  {targetFormats.length === FORMAT_OPTIONS.length ? 'Jpg/Jpeg Only' : 'Select All'}
                 </button>
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -480,11 +480,11 @@ export function FolderExportSection({
             {!includeExif
               ? 'CSV-only mode: skips EXIF embedding and writes original uploaded filenames so direct uploads are accepted without renaming.'
               : targetFormats.length > 1
-                ? `Multi-format export enabled (${targetFormats.length} formats): puts all embedded images and CSVs together inside one single ZIP folder (${targetFormats
-                    .map((f) => (f === 'original' ? 'original' : f))
+                ? `Multi-format export enabled (${targetFormats.length} formats): puts all embedded images and format-named CSVs together inside one single ZIP folder (${targetFormats
+                    .map((f) => (f === 'original' ? 'Jpg/Jpeg' : f))
                     .join(', ')}).`
                 : targetFormats[0] === 'original'
-                  ? 'Keeps each file’s original extension, saves 1 single ZIP for 2h, and includes original-name CSVs in original_filenames_csv/.'
+                  ? 'Uses Jpg/Jpeg (names CSV with _jpeg), saves 1 single ZIP for 2h, and includes original-name CSVs in original_filenames_csv/.'
                   : `Converts CSV and embedded image filenames to .${targetFormats[0]} inside one single ZIP folder.`}
           </p>
         </div>

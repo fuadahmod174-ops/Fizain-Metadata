@@ -55,7 +55,7 @@ export const STOCK_PLATFORMS: StockPlatformInfo[] = [
     id: 'shutterstock',
     name: 'Shutterstock',
     fileSuffix: 'shutterstock',
-    columnsSummary: 'Filename, Description, Keywords, Categories, Editorial, Mature, Illustration',
+    columnsSummary: 'Filename, Description, Keywords, Categories (Cat 1, Cat 2), Editorial, Mature, Illustration',
   },
   {
     id: 'istock',
@@ -151,7 +151,7 @@ export const STOCK_PLATFORMS: StockPlatformInfo[] = [
     id: 'others',
     name: 'Others (General)',
     fileSuffix: 'general_stock',
-    columnsSummary: 'Filename, Title, Description, Keywords, Content Type, Category',
+    columnsSummary: 'Filename, Title, Description, Keywords, Image Type, Category 1, Category 2',
   },
 ];
 
@@ -166,7 +166,7 @@ export const STOCK_VIDEO_PLATFORMS: StockPlatformInfo[] = [
     id: 'shutterstock',
     name: 'Shutterstock',
     fileSuffix: 'shutterstock_video',
-    columnsSummary: 'Filename, Description, Keywords, Categories, Editorial, Mature Content',
+    columnsSummary: 'Filename, Description, Keywords, Categories (Cat 1, Cat 2), Editorial, Mature Content',
   },
   {
     id: 'istock',
@@ -262,7 +262,7 @@ export const STOCK_VIDEO_PLATFORMS: StockPlatformInfo[] = [
     id: 'others',
     name: 'Others (General)',
     fileSuffix: 'general_video',
-    columnsSummary: 'originalfilename, title, description, keywords, editorial',
+    columnsSummary: 'Filename, Title, Description, Keywords, Content Type, Category 1, Category 2, Editorial',
   },
 ];
 
@@ -276,6 +276,7 @@ export interface ExtractedMetadataItem {
   tags: string[];
   contentType: 'Photo' | 'Illustration' | 'Vector' | '3D Render' | 'Video' | 'Animation';
   category: string;
+  category2?: string;
   modelUsed: string;
   attempts: number;
 }
@@ -529,6 +530,93 @@ function resolveShutterstockCategory(
   return 'Objects';
 }
 
+const SECONDARY_CATEGORY_KEYWORDS: Array<{ category: string; terms: string[] }> = [
+  { category: 'Technology', terms: ['tech', 'digital', 'computer', 'laptop', 'phone', 'smartphone', 'software', 'cyber', 'data', 'network', 'circuit', 'code', 'futuristic', 'robot', 'screen', 'device', 'gadget'] },
+  { category: 'Business', terms: ['business', 'office', 'corporate', 'finance', 'money', 'meeting', 'team', 'chart', 'graph', 'work', 'desk', 'career', 'marketing', 'startup', 'briefcase', 'coin', 'growth'] },
+  { category: 'People', terms: ['person', 'people', 'woman', 'man', 'child', 'portrait', 'family', 'smile', 'hand', 'hands', 'crowd', 'human', 'girl', 'boy', 'friend', 'couple', 'face'] },
+  { category: 'Nature', terms: ['nature', 'forest', 'mountain', 'ocean', 'sea', 'sky', 'sunset', 'sunrise', 'tree', 'trees', 'leaf', 'leaves', 'plant', 'flower', 'water', 'river', 'beach', 'cloud', 'landscape', 'green', 'outdoor'] },
+  { category: 'Animals', terms: ['animal', 'wildlife', 'dog', 'cat', 'bird', 'horse', 'lion', 'tiger', 'bear', 'fish', 'butterfly', 'deer', 'wolf', 'pet', 'eagle'] },
+  { category: 'Food & Drink', terms: ['food', 'drink', 'coffee', 'tea', 'meal', 'fruit', 'vegetable', 'cake', 'bread', 'pizza', 'burger', 'wine', 'juice', 'restaurant', 'kitchen', 'cooking', 'breakfast', 'salad', 'dessert'] },
+  { category: 'Architecture', terms: ['building', 'architecture', 'city', 'urban', 'house', 'home', 'interior', 'room', 'bridge', 'street', 'skyline', 'tower', 'facade', 'modern room', 'window', 'wall'] },
+  { category: 'Health', terms: ['health', 'medical', 'doctor', 'hospital', 'medicine', 'fitness', 'yoga', 'wellness', 'care', 'clinic', 'heart', 'pill', 'therapy', 'skincare', 'spa'] },
+  { category: 'Sports', terms: ['sport', 'sports', 'run', 'running', 'soccer', 'football', 'basketball', 'gym', 'workout', 'exercise', 'athlete', 'bicycle', 'cycling', 'swim', 'tennis', 'hike'] },
+  { category: 'Transport', terms: ['car', 'vehicle', 'truck', 'airplane', 'plane', 'train', 'ship', 'boat', 'road', 'highway', 'traffic', 'bus', 'motorcycle', 'transport', 'flight'] },
+  { category: 'Travel', terms: ['travel', 'tourism', 'vacation', 'holiday', 'trip', 'destination', 'map', 'luggage', 'suitcase', 'passport', 'resort', 'landmark', 'adventure', 'explore'] },
+  { category: 'Education', terms: ['education', 'school', 'book', 'books', 'student', 'teacher', 'study', 'notebook', 'pencil', 'classroom', 'university', 'learn', 'library', 'diploma'] },
+  { category: 'Holidays', terms: ['christmas', 'halloween', 'easter', 'valentine', 'wedding', 'birthday', 'party', 'celebration', 'festive', 'ramadan', 'eid', 'gift', 'new year', 'fireworks'] },
+  { category: 'Science', terms: ['science', 'lab', 'laboratory', 'microscope', 'dna', 'chemistry', 'physics', 'space', 'planet', 'galaxy', 'star', 'research', 'atom', 'molecule'] },
+  { category: 'Industrial', terms: ['industrial', 'factory', 'construction', 'engineer', 'machinery', 'metal', 'steel', 'warehouse', 'crane', 'tools', 'manufacturing', 'energy', 'solar', 'power'] },
+  { category: 'Abstract', terms: ['abstract', 'pattern', 'geometric', 'gradient', 'wave', 'glow', 'minimal', 'minimalist', 'modern', 'blur', 'bokeh', 'texture', 'shape', 'neon', 'colorful'] },
+  { category: 'Backgrounds', terms: ['background', 'backdrop', 'wallpaper', 'texture', 'surface', 'banner', 'template', 'frame', 'border', 'copy space', 'blank', 'empty'] },
+  { category: 'Lifestyle', terms: ['lifestyle', 'relax', 'morning', 'casual', 'fashion', 'beauty', 'shopping', 'cafe', 'hobby', 'music', 'reading', 'home life', 'wellness'] },
+];
+
+function resolveSecondaryCategory(
+  primaryCategory: string,
+  explicitCategory2: string | undefined,
+  title: string,
+  tags: string[],
+  contentType: ExtractedMetadataItem['contentType']
+): string {
+  const normPrimary = normalizeCategoryKey(primaryCategory);
+  if (explicitCategory2 && explicitCategory2.trim()) {
+    const cleanExplicit = cleanSingleLine(explicitCategory2);
+    if (cleanExplicit && normalizeCategoryKey(cleanExplicit) !== normPrimary) {
+      return cleanExplicit;
+    }
+  }
+
+  const haystack = `${title} ${tags.join(' ')}`.toLowerCase();
+  let bestCategory = '';
+  let bestScore = 0;
+
+  for (const bucket of SECONDARY_CATEGORY_KEYWORDS) {
+    if (normalizeCategoryKey(bucket.category) === normPrimary) continue;
+    let score = 0;
+    for (const term of bucket.terms) {
+      if (haystack.includes(term)) score++;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestCategory = bucket.category;
+    }
+  }
+
+  if (bestCategory) return bestCategory;
+  if (contentType === 'Vector' || contentType === 'Illustration' || contentType === '3D Render') {
+    return normPrimary.includes('abstract') || normPrimary.includes('background')
+      ? 'Arts'
+      : 'Abstract';
+  }
+  return normPrimary.includes('background') ? 'Abstract' : 'Backgrounds';
+}
+
+function humanizeCopy(raw: string): string {
+  let text = stripAiSignaturesFromText(stripUnsafeChars(raw));
+  if (!text) return '';
+
+  // Remove robotic AI lead-in phrases so copy reads like a human stock contributor wrote it
+  text = text
+    .replace(
+      /^(?:this\s+(?:image|photo|photograph|picture|illustration|vector|artwork|render|video|clip|footage)\s+(?:captures|depicts|shows|features|presents|displays|illustrates|highlights|showcases)\s+)/i,
+      ''
+    )
+    .replace(/^(?:here\s+(?:is|we\s+see)\s+)/i, '')
+    .replace(/\b(?:stunning|breathtaking|mesmerizing|awe-inspiring|jaw-dropping|captivating|exquisite|meticulously crafted|intricately detailed)\s+/gi, '')
+    .replace(/\b(?:rich\s+tapestry\s+of|symphony\s+of|testament\s+to|evokes?\s+a\s+sense\s+of|exuding\s+a\s+sense\s+of)\s+/gi, '')
+    .replace(/\bseamlessly\s+(?:blends?|combines?|merges?|integrates?)\b/gi, 'combines')
+    .replace(/\bshowcasing\b/gi, 'showing')
+    .replace(/\bdepicting\b/gi, 'showing')
+    .replace(/\bperfect\s+for\s+[^.?!]+[.?!]?$/i, '')
+    .replace(/\bideal\s+for\s+[^.?!]+[.?!]?$/i, '')
+    .replace(/^[\s,.;:\-–—/|]+|[\s,;:\-–—/|]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (!text) return stripAiSignaturesFromText(stripUnsafeChars(raw));
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 function stripUnsafeChars(value: string | undefined): string {
   return String(value ?? '')
     // eslint-disable-next-line no-control-regex
@@ -626,7 +714,7 @@ function ensureShutterstockDescription(
   categoryFallback: string,
   mediaMode: 'image' | 'video'
 ): string {
-  const base = cleanSingleLine(rawDesc || titleFallback);
+  const base = humanizeCopy(rawDesc || titleFallback);
   const words = base.split(/\s+/).filter(Boolean);
   if (words.length >= 5) {
     return truncateWordSafe(base, 200);
@@ -634,10 +722,10 @@ function ensureShutterstockDescription(
 
   const expanded =
     mediaMode === 'video'
-      ? `${base || titleFallback || 'Commercial footage'} stock video clip in ${categoryFallback || 'general'} category`
-      : `${base || titleFallback || 'Commercial visual'} stock image in ${categoryFallback || 'general'} category`;
+      ? `${base || titleFallback || 'Commercial footage'} video clip in ${categoryFallback || 'general'} setting`
+      : `${base || titleFallback || 'Commercial scene'} visual in ${categoryFallback || 'general'} style`;
 
-  return truncateWordSafe(cleanSingleLine(expanded), 200);
+  return truncateWordSafe(humanizeCopy(expanded), 200);
 }
 
 function cleanFreepikTitle(value: string | undefined, mediaMode: 'image' | 'video'): string {
@@ -739,12 +827,16 @@ interface PrecomputedCsvRow {
   titleFull: string;
   freepikTitle100: string;
   desc300: string;
+  desc250: string;
   shutterstockDesc200: string;
   descFull: string;
   cleanTags: string[];
   adobeCatId: number;
-  shutterstockCat: string;
+  shutterstockCat1: string;
+  shutterstockCat2: string;
+  shutterstockCatsCsv: string;
   rawCategory: string;
+  rawCategory2: string;
   isIllustration: 'yes' | 'no';
   finalContentType: ExtractedMetadataItem['contentType'];
 }
@@ -783,7 +875,7 @@ function precomputeCsvRows(
 
   for (const item of items) {
     const titleFull =
-      cleanSingleLine(item.title) ||
+      humanizeCopy(item.title) ||
       (mediaMode === 'video' ? 'Commercial video footage' : 'Commercial visual asset');
     const resolvedOriginal = stripUnsafeChars(
       convertFilenameExtension(
@@ -807,12 +899,38 @@ function precomputeCsvRows(
       ? originalFname || makeUniqueFilename(rawFname, seenFilenames)
       : makeUniqueFilename(rawFname, seenFilenames);
 
-    const descFull = cleanSingleLine(item.description || titleFull) || titleFull;
+    const descFull = humanizeCopy(item.description || titleFull) || titleFull;
     const rawCategory = cleanSingleLine(item.category) || 'Backgrounds';
     const cleaned50 = filterUniversalProhibitedTags(
       cleanKeywords(item.tags, 60, mediaMode),
       mediaMode
     );
+    const finalContentType: ExtractedMetadataItem['contentType'] = isVectorFormat
+      ? 'Vector'
+      : item.contentType;
+    const rawCategory2 = resolveSecondaryCategory(
+      rawCategory,
+      item.category2,
+      titleFull,
+      cleaned50,
+      finalContentType
+    );
+    const shutterstockCat1 = resolveShutterstockCategory(rawCategory, mediaMode);
+    let shutterstockCat2 = resolveShutterstockCategory(rawCategory2, mediaMode);
+    if (shutterstockCat2 === shutterstockCat1) {
+      const fallbackCat = mediaMode === 'video'
+        ? shutterstockCat1 === 'Backgrounds/Textures'
+          ? 'Objects'
+          : 'Backgrounds/Textures'
+        : shutterstockCat1 === 'Backgrounds/Textures'
+          ? 'Abstract'
+          : 'Backgrounds/Textures';
+      shutterstockCat2 = fallbackCat;
+    }
+    const shutterstockCatsCsv =
+      shutterstockCat2 && shutterstockCat2 !== shutterstockCat1
+        ? `${shutterstockCat1},${shutterstockCat2}`
+        : shutterstockCat1;
     const freepikTitle100 = cleanFreepikTitle(titleFull, mediaMode);
 
     rows.push({
@@ -825,17 +943,24 @@ function precomputeCsvRows(
       titleFull,
       freepikTitle100,
       desc300: truncateWordSafe(descFull, 300),
+      desc250: truncateWordSafe(descFull, 250),
       shutterstockDesc200: ensureShutterstockDescription(descFull, titleFull, rawCategory, mediaMode),
       descFull,
       cleanTags: cleaned50,
       adobeCatId: resolveAdobeCategoryId(rawCategory),
-      shutterstockCat: resolveShutterstockCategory(rawCategory, mediaMode),
+      shutterstockCat1,
+      shutterstockCat2,
+      shutterstockCatsCsv,
       rawCategory,
+      rawCategory2,
       isIllustration:
-        isVectorFormat || item.contentType === 'Vector' || item.contentType === 'Illustration'
+        isVectorFormat ||
+        item.contentType === 'Vector' ||
+        item.contentType === 'Illustration' ||
+        item.contentType === '3D Render'
           ? 'yes'
           : 'no',
-      finalContentType: isVectorFormat ? 'Vector' : item.contentType,
+      finalContentType,
     });
   }
 
@@ -862,6 +987,8 @@ function buildPlatformCsvFromPrecomputed(
     }
 
     case 'shutterstock': {
+      // Official Shutterstock CSV policy: Categories holds 1 or 2 comma-separated official names inside a single quoted cell;
+      // Illustration marks raster illustrations/vectors/3D renders as "yes" and photos as "no".
       if (mediaMode === 'video') {
         rows.push(
           toCsvRow(['Filename', 'Description', 'Keywords', 'Categories', 'Editorial', 'Mature Content'])
@@ -869,7 +996,7 @@ function buildPlatformCsvFromPrecomputed(
         for (const r of precomputed) {
           const keywords = buildPlatformKeywordString(r, 'shutterstock', mediaMode, 7, 50);
           rows.push(
-            toCsvRow([pickName(r), r.shutterstockDesc200, keywords, r.shutterstockCat, 'no', 'no'])
+            toCsvRow([pickName(r), r.shutterstockDesc200, keywords, r.shutterstockCatsCsv, 'no', 'no'])
           );
         }
       } else {
@@ -891,7 +1018,7 @@ function buildPlatformCsvFromPrecomputed(
               pickName(r),
               r.shutterstockDesc200,
               keywords,
-              r.shutterstockCat,
+              r.shutterstockCatsCsv,
               'no',
               'no',
               r.isIllustration,
@@ -1046,14 +1173,14 @@ function buildPlatformCsvFromPrecomputed(
     }
 
     case 'depositphotos': {
-      // Depositphotos contributor CSV schema
+      // Depositphotos contributor CSV schema (description <=250 chars, 1..2 official categories)
       rows.push(
         toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'Categories', 'Editorial'])
       );
       for (const r of precomputed) {
         const keywords = buildPlatformKeywordString(r, 'depositphotos', mediaMode, 5, 50);
         rows.push(
-          toCsvRow([pickName(r), r.title200, r.desc300, keywords, r.shutterstockCat, 'no'])
+          toCsvRow([pickName(r), r.title200, r.desc250, keywords, r.shutterstockCatsCsv, 'no'])
         );
       }
       break;
@@ -1114,11 +1241,11 @@ function buildPlatformCsvFromPrecomputed(
     }
 
     case 'bigstock': {
-      // Bigstock contributor CSV schema
+      // Bigstock contributor CSV schema (description, up to 50 keywords, primary & secondary category)
       rows.push(toCsvRow(['Filename', 'Description', 'Keywords', 'Category']));
       for (const r of precomputed) {
         const keywords = buildPlatformKeywordString(r, 'bigstock', mediaMode, 5, 50);
-        rows.push(toCsvRow([pickName(r), r.desc300, keywords, r.shutterstockCat]));
+        rows.push(toCsvRow([pickName(r), r.desc300, keywords, r.shutterstockCatsCsv]));
       }
       break;
     }
@@ -1126,17 +1253,57 @@ function buildPlatformCsvFromPrecomputed(
     case 'others':
     default: {
       if (mediaMode === 'video') {
-        rows.push(toCsvRow(['originalfilename', 'title', 'description', 'keywords', 'editorial']));
-        for (const r of precomputed) {
-          const keywords = buildPlatformKeywordString(r, 'others', mediaMode, 5, 50);
-          rows.push(toCsvRow([pickName(r), r.title80, r.desc300, keywords, 'no']));
-        }
-      } else {
-        rows.push(toCsvRow(['Filename', 'Title', 'Description', 'Keywords', 'Content Type', 'Category']));
+        rows.push(
+          toCsvRow([
+            'Filename',
+            'Title',
+            'Description',
+            'Keywords',
+            'Content Type',
+            'Category 1',
+            'Category 2',
+            'Editorial',
+          ])
+        );
         for (const r of precomputed) {
           const keywords = buildPlatformKeywordString(r, 'others', mediaMode, 5, 50);
           rows.push(
-            toCsvRow([pickName(r), r.titleFull, r.descFull, keywords, r.finalContentType, r.rawCategory])
+            toCsvRow([
+              pickName(r),
+              r.title200,
+              r.desc300,
+              keywords,
+              r.finalContentType,
+              r.rawCategory,
+              r.rawCategory2,
+              'no',
+            ])
+          );
+        }
+      } else {
+        rows.push(
+          toCsvRow([
+            'Filename',
+            'Title',
+            'Description',
+            'Keywords',
+            'Image Type',
+            'Category 1',
+            'Category 2',
+          ])
+        );
+        for (const r of precomputed) {
+          const keywords = buildPlatformKeywordString(r, 'others', mediaMode, 5, 50);
+          rows.push(
+            toCsvRow([
+              pickName(r),
+              r.titleFull,
+              r.descFull,
+              keywords,
+              r.finalContentType,
+              r.rawCategory,
+              r.rawCategory2,
+            ])
           );
         }
       }
@@ -1212,7 +1379,8 @@ function buildUniqueMediaTasks(
   const writtenMediaNames = new Set<string>();
 
   for (const fmt of uniqueFormats) {
-    const formatTag = fmt === 'original' ? '' : `_${fmt}`;
+    const formatTag =
+      fmt === 'original' ? (mediaMode === 'image' ? '_jpeg' : '_original') : `_${fmt}`;
     const precomputed = precomputeCsvRows(
       items,
       fmt,
@@ -1344,7 +1512,8 @@ export async function downloadSelectedPlatformCsvs(
   if (!hasAnyStoredMedia && uniqueFormats.length === 1 && platformIds.length === 1 && !options?.onZipGenerated) {
     const fmt = uniqueFormats[0];
     const pid = platformIds[0];
-    const formatTag = fmt === 'original' ? '' : `_${fmt}`;
+    const formatTag =
+      fmt === 'original' ? (mediaMode === 'image' ? '_jpeg' : '_original') : `_${fmt}`;
     const info = platformCatalog.find((p) => p.id === pid);
     const suffix = info?.fileSuffix ?? pid;
     const filename = `${safeBase}_${suffix}${formatTag}.csv`;
