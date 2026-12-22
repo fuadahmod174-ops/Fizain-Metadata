@@ -13,6 +13,8 @@ import {
   Clock,
   ShieldCheck,
   Trash2,
+  X,
+  Cloud,
 } from 'lucide-react';
 import {
   auth,
@@ -376,6 +378,15 @@ function WorkspaceApp() {
   const [isRefreshingSaved, setIsRefreshingSaved] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [exportCompletePopup, setExportCompletePopup] = useState<{
+    filenames: string[];
+    savedToCloud: boolean;
+    inSavedFiles: boolean;
+    cloudError?: string;
+    fileCount: number;
+    embeddedMediaCount: number;
+    isVideo: boolean;
+  } | null>(null);
   const [r2HealthError, setR2HealthError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -1485,9 +1496,10 @@ function WorkspaceApp() {
     const currentSess = r2SessionRef.current[mode];
     const rawSessionId = currentSess?.rawSessionId || currentSess?.sessionId;
     const shouldEmbedMedia = wantsExif && hasRawMedia;
-    const shouldSaveZipToR2 = shouldEmbedMedia || hasRawMedia;
-    const exportSessionId = shouldSaveZipToR2 ? createR2ExportSessionId(mode) : '';
+    const shouldSaveZipToR2 = true;
+    const exportSessionId = createR2ExportSessionId(mode);
     const uploadedZips: SavedR2ZipArchive[] = [];
+    let cloudUploadError: string | undefined;
 
     setIsExporting(true);
     setExportProgress(null);
@@ -1513,21 +1525,31 @@ function WorkspaceApp() {
                   total: 0,
                   currentFilename: `Saving ${filename} to cloud (2h)...`,
                 });
-                const zipFile = new File([blob], filename, { type: 'application/zip' });
-                const ref = await uploadFileToR2TempSession(
-                  exportSessionId,
-                  `zip_${partIndex}_${filename}`,
-                  zipFile
-                );
-                if (ref) {
-                  uploadedZips.push({
-                    id: `zip_${exportSessionId}_${partIndex}`,
-                    filename,
-                    size: blob.size,
-                    sessionId: exportSessionId,
-                    r2Key: ref.key,
-                    createdAt: Date.now(),
-                  });
+                try {
+                  const zipFile = new File([blob], filename, { type: 'application/zip' });
+                  const ref = await uploadFileToR2TempSession(
+                    exportSessionId,
+                    `zip_${partIndex}_${filename}`,
+                    zipFile
+                  );
+                  if (ref) {
+                    uploadedZips.push({
+                      id: `zip_${exportSessionId}_${partIndex}`,
+                      filename,
+                      size: blob.size,
+                      sessionId: exportSessionId,
+                      r2Key: ref.key,
+                      createdAt: Date.now(),
+                    });
+                  } else {
+                    cloudUploadError = 'Cloud storage (R2) is currently disabled.';
+                  }
+                } catch (uploadErr) {
+                  cloudUploadError =
+                    uploadErr instanceof Error
+                      ? uploadErr.message
+                      : 'Failed to save generated file to R2 storage.';
+                  console.error('Auto R2 save failed:', uploadErr);
                 }
               }
             : undefined,
@@ -1595,6 +1617,19 @@ function WorkspaceApp() {
             : outcome.mode === 'folder'
               ? `Downloaded ${outcome.fileCount} CSVs${embeddedNote} in ${outcome.downloadName}.`
               : `Downloaded ${outcome.downloadName} to Downloads.`;
+
+      setExportCompletePopup({
+        filenames:
+          uploadedZips.length > 0
+            ? uploadedZips.map((z) => z.filename)
+            : [outcome.downloadName],
+        savedToCloud: uploadedZips.length > 0,
+        inSavedFiles: uploadedZips.length > 0 && !options?.keepRawOnFailed,
+        cloudError: uploadedZips.length === 0 ? cloudUploadError : undefined,
+        fileCount: outcome.fileCount,
+        embeddedMediaCount: outcome.embeddedMediaCount,
+        isVideo,
+      });
 
       await finalizeExportRecord(
         mode,
@@ -2257,6 +2292,101 @@ function WorkspaceApp() {
               >
                 <Clock className="w-3.5 h-3.5" />
                 <span>{isConfirmBusy ? 'Extending...' : 'Confirm 24h Extension'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {exportCompletePopup && (
+        <div
+          role="dialog"
+          aria-live="polite"
+          aria-label="Files Downloaded and Saved"
+          className="fixed bottom-5 right-5 z-50 w-[calc(100%-2.5rem)] max-w-sm"
+        >
+          <div
+            className={`surface-3d rounded-2xl p-4 space-y-3 shadow-2xl shadow-black/80 border ${
+              exportCompletePopup.savedToCloud
+                ? 'border-emerald-500/45'
+                : 'border-amber-500/45'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                    exportCompletePopup.savedToCloud
+                      ? 'bg-emerald-950/60 border-emerald-500/40'
+                      : 'bg-amber-950/60 border-amber-500/40'
+                  }`}
+                >
+                  {exportCompletePopup.savedToCloud ? (
+                    <Cloud className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  )}
+                </div>
+                <div className="space-y-1 min-w-0">
+                  <h3 className="text-xs sm:text-sm font-bold text-white leading-tight">
+                    {exportCompletePopup.savedToCloud
+                      ? 'Files Downloaded & Stored'
+                      : 'Files Downloaded'}
+                  </h3>
+                  <p className="text-[11px] font-mono text-zinc-200 break-all">
+                    {exportCompletePopup.filenames.join(', ')}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close popup"
+                onClick={() => setExportCompletePopup(null)}
+                className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              {exportCompletePopup.savedToCloud ? (
+                <>
+                  Your files have been <strong className="text-white">downloaded</strong> and
+                  automatically stored in the{' '}
+                  <strong className="text-emerald-300">web cloud server (R2)</strong> for 2 hours.
+                  {exportCompletePopup.inSavedFiles && (
+                    <> You can re-download them anytime from Saved Files.</>
+                  )}
+                </>
+              ) : (
+                <>
+                  Your files have been <strong className="text-white">downloaded</strong>, but
+                  saving to the web cloud server failed.
+                  {exportCompletePopup.cloudError ? ` (${exportCompletePopup.cloudError})` : ''}
+                </>
+              )}
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-0.5">
+              {exportCompletePopup.savedToCloud && exportCompletePopup.inSavedFiles && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportCompletePopup(null);
+                    navigateToPage('saved');
+                  }}
+                  className="btn-3d-dark px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-200 hover:text-white inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Archive className="w-3.5 h-3.5 text-red-400" />
+                  <span>Saved Files</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setExportCompletePopup(null)}
+                className="btn-3d-red px-3.5 py-1.5 rounded-lg text-xs font-bold text-white cursor-pointer"
+              >
+                Close
               </button>
             </div>
           </div>
