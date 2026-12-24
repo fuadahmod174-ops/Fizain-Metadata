@@ -113,7 +113,7 @@ export async function runHighSpeedBatch(params: {
   const itemNoun = isVideo ? 'videos' : 'images';
 
   const getDefaultConcurrency = (providerId: string): number => {
-    if (providerId === 'gemini') return 12;
+    if (providerId === 'gemini') return 16;
     if (
       providerId === 'groq' ||
       providerId === 'openrouter' ||
@@ -122,9 +122,9 @@ export async function runHighSpeedBatch(params: {
       providerId === 'together' ||
       providerId === 'sambanova'
     ) {
-      return 8;
+      return 10;
     }
-    return 6;
+    return 8;
   };
 
   const pool: InternalKeyState[] = keys
@@ -153,7 +153,7 @@ export async function runHighSpeedBatch(params: {
       consecutive429s: 0,
       slowStrikes: 0,
       inFlight: 0,
-      maxInFlight: 12,
+      maxInFlight: 16,
       lastCooldownSetAt: 0,
     });
   }
@@ -163,7 +163,7 @@ export async function runHighSpeedBatch(params: {
   }
 
   const concurrency = Math.min(
-    64,
+    80,
     Math.max(1, pool.reduce((sum, k) => sum + k.maxInFlight, 0))
   );
   let lastExhaustedReason = '';
@@ -212,6 +212,7 @@ export async function runHighSpeedBatch(params: {
   type PreparedVisualPayload = {
     base64: string;
     mimeType: string;
+    previewSource?: string;
     durationSec?: number;
     width?: number;
     height?: number;
@@ -243,9 +244,9 @@ export async function runHighSpeedBatch(params: {
       : compressImageForAI(resolvedFile);
   };
 
-  // Look-ahead media preparation cache so workers don't stall decoding/resizing images or video frames sequentially
+  // Aggressive look-ahead preview cache so API workers pull decoded previews straight from browser RAM
   const compressedCache = new Map<number, Promise<PreparedVisualPayload>>();
-  const prefetchAhead = Math.min(24, Math.max(8, concurrency));
+  const prefetchAhead = Math.min(48, Math.max(16, concurrency * 2));
   const ensurePrefetched = (idx: number) => {
     if (idx < 0 || idx >= files.length || signal.aborted || fatalAuthStop) return;
     if (!compressedCache.has(idx)) {
@@ -264,7 +265,7 @@ export async function runHighSpeedBatch(params: {
       callbacks.onItemsBatch(batch);
     }
   };
-  const flushTimer = window.setInterval(flushPendingItems, 120);
+  const flushTimer = window.setInterval(flushPendingItems, 80);
 
   const hasFasterReadyRoute = (excludeKeyId: string, thresholdMs = 4500): boolean => {
     const now = Date.now();
@@ -709,10 +710,14 @@ export async function runHighSpeedBatch(params: {
           pendingItems.push(item);
           completed++;
           callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+          const previewNote =
+            compressed.previewSource && compressed.previewSource !== 'native'
+              ? ` · ${compressed.previewSource} preview`
+              : '';
           callbacks.onLog(
             makeLog(
               'success',
-              `[${completed}/${files.length}] ${entryName} via ${item.modelUsed} (${(
+              `[${completed}/${files.length}] ${entryName}${previewNote} via ${item.modelUsed} (${(
                 elapsedMs / 1000
               ).toFixed(1)}s)${totalTries > 1 ? ` · recovered` : ''}`
             )
@@ -802,7 +807,7 @@ export async function runHighSpeedBatch(params: {
       const workerCount = Math.min(concurrency, currentPassQueue.length);
       const workers = Array.from({ length: workerCount }, async (_unused, workerIdx) => {
         if (workerIdx > 0) {
-          await sleep(workerIdx * 5, signal);
+          await sleep(workerIdx * 2, signal);
         }
         while (!signal.aborted && !fatalAuthStop) {
           const cursor = queueCursor++;

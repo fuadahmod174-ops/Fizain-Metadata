@@ -87,8 +87,10 @@ import {
   type SavedGeneratedExport,
 } from './utils/r2SavedFiles';
 import {
+  clearImagePreviewCache,
   getDetectedFileName,
   getDetectedFileSize,
+  prewarmImagePreviewsInBrowserMemory,
   type DetectedImageFile,
 } from './utils/imageProcessor';
 import type { DetectedVideoFile } from './utils/videoProcessor';
@@ -809,6 +811,9 @@ function WorkspaceApp() {
       resetModeWorkspaceUI(mode);
       void deleteR2PersistedSession(mode, existingSession?.sessionId, existingSession?.rawSessionId);
       void clearModeMediaFromStorage(mode);
+      if (mode === 'image') {
+        clearImagePreviewCache();
+      }
       if (reason) {
         showToast(reason);
       }
@@ -1217,6 +1222,10 @@ function WorkspaceApp() {
 
   const handleFilesSelected = (picked: DetectedImageFile[], name: string) => {
     const enriched = startImmediateR2Upload('image', picked, name);
+    const prewarmToken = uploadTokenRef.current.image;
+    prewarmImagePreviewsInBrowserMemory(enriched, {
+      shouldAbort: () => uploadTokenRef.current.image !== prewarmToken,
+    });
     setFiles(enriched);
     setFolderName(name);
     setBatchTotalFiles(enriched.length);
@@ -1402,6 +1411,7 @@ function WorkspaceApp() {
         setVideoFiles([]);
         setVideoResults((prev) => prev.map((r) => ({ ...r, mediaStorageId: undefined })));
       } else {
+        clearImagePreviewCache();
         setFiles([]);
         setResults((prev) => prev.map((r) => ({ ...r, mediaStorageId: undefined })));
       }
