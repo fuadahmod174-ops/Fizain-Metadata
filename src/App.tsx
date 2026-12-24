@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LogIn,
   LogOut,
@@ -31,6 +31,8 @@ import {
   saveUserApiKey,
   updateUserApiKey,
   deleteUserApiKey,
+  fetchUserSettings,
+  saveUserSettings,
   type User,
   type BatchRecord,
   type TargetFormat,
@@ -264,9 +266,126 @@ function resolveActivePageFromHash(): ActivePage {
 }
 
 const EXPORT_PREFS_STORAGE_KEY = 'fizainmetadata_export_output_v1';
+const ACCOUNT_SETTINGS_PREFIX = 'fizainmetadata_account_settings_v1_';
+const LAST_UID_STORAGE_KEY = 'fizainmetadata_last_uid_v1';
 const AUTH_HINT_STORAGE_KEY = 'fizainmetadata_was_signed_in_v1';
 
+interface AccountSettings {
+  workspaceMode: WorkspaceMode;
+  selectedPlatforms: StockPlatformId[];
+  targetFormats: TargetFormat[];
+  includeExif: boolean;
+  videoSelectedPlatforms: StockPlatformId[];
+  videoTargetFormats: VideoTargetFormat[];
+  videoIncludeExif: boolean;
+  useServerFallback: boolean;
+}
+
+const DEFAULT_PLATFORMS: StockPlatformId[] = [
+  'adobe_stock',
+  'shutterstock',
+  'istock',
+  'freepik',
+];
+
+const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
+  workspaceMode: 'image',
+  selectedPlatforms: DEFAULT_PLATFORMS,
+  targetFormats: ['original'],
+  includeExif: true,
+  videoSelectedPlatforms: DEFAULT_PLATFORMS,
+  videoTargetFormats: ['original'],
+  videoIncludeExif: true,
+  useServerFallback: true,
+};
+
+const VALID_PLATFORM_SET = new Set<string>(ALL_PLATFORMS);
+const VALID_IMAGE_FORMAT_SET = new Set<string>(ALL_IMAGE_TARGET_FORMATS);
+const VALID_VIDEO_FORMAT_SET = new Set<string>(ALL_VIDEO_TARGET_FORMATS);
+
+function sanitizeAccountSettings(
+  raw: Partial<Record<keyof AccountSettings, unknown>> | null | undefined
+): AccountSettings {
+  if (!raw || typeof raw !== 'object') return DEFAULT_ACCOUNT_SETTINGS;
+
+  const filterList = <T extends string>(arr: unknown, validSet: Set<string>, fallback: T[]): T[] => {
+    if (!Array.isArray(arr)) return fallback;
+    const unique = Array.from(
+      new Set(arr.filter((v): v is T => typeof v === 'string' && validSet.has(v)))
+    );
+    return unique.length > 0 ? unique : fallback;
+  };
+
+  return {
+    workspaceMode: raw.workspaceMode === 'video' ? 'video' : 'image',
+    selectedPlatforms: filterList<StockPlatformId>(
+      raw.selectedPlatforms,
+      VALID_PLATFORM_SET,
+      DEFAULT_PLATFORMS
+    ),
+    targetFormats: filterList<TargetFormat>(
+      raw.targetFormats,
+      VALID_IMAGE_FORMAT_SET,
+      ['original']
+    ),
+    includeExif: typeof raw.includeExif === 'boolean' ? raw.includeExif : true,
+    videoSelectedPlatforms: filterList<StockPlatformId>(
+      raw.videoSelectedPlatforms,
+      VALID_PLATFORM_SET,
+      DEFAULT_PLATFORMS
+    ),
+    videoTargetFormats: filterList<VideoTargetFormat>(
+      raw.videoTargetFormats,
+      VALID_VIDEO_FORMAT_SET,
+      ['original']
+    ),
+    videoIncludeExif: typeof raw.videoIncludeExif === 'boolean' ? raw.videoIncludeExif : true,
+    useServerFallback: typeof raw.useServerFallback === 'boolean' ? raw.useServerFallback : true,
+  };
+}
+
+function loadLocalAccountSettings(uid: string): AccountSettings | null {
+  try {
+    const raw = localStorage.getItem(`${ACCOUNT_SETTINGS_PREFIX}${uid}`);
+    if (!raw) return null;
+    return sanitizeAccountSettings(JSON.parse(raw) as Partial<AccountSettings>);
+  } catch {
+    return null;
+  }
+}
+
+function saveLocalAccountSettings(uid: string, settings: AccountSettings): void {
+  try {
+    localStorage.setItem(`${ACCOUNT_SETTINGS_PREFIX}${uid}`, JSON.stringify(settings));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadInitialAccountSettings(): AccountSettings {
+  try {
+    const lastUid = localStorage.getItem(LAST_UID_STORAGE_KEY);
+    if (lastUid) {
+      const perAccount = loadLocalAccountSettings(lastUid);
+      if (perAccount) return perAccount;
+    }
+    const raw = localStorage.getItem(EXPORT_PREFS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { imageExif?: boolean; videoExif?: boolean };
+      return {
+        ...DEFAULT_ACCOUNT_SETTINGS,
+        includeExif: typeof parsed.imageExif === 'boolean' ? parsed.imageExif : true,
+        videoIncludeExif: typeof parsed.videoExif === 'boolean' ? parsed.videoExif : true,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_ACCOUNT_SETTINGS;
+}
+
 function WorkspaceApp() {
+  const initialSettings = useMemo(() => loadInitialAccountSettings(), []);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [hasCachedAuthHint, setHasCachedAuthHint] = useState<boolean>(() => {
@@ -278,37 +397,25 @@ function WorkspaceApp() {
   });
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [activePage, setActivePage] = useState<ActivePage>(resolveActivePageFromHash);
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('image');
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(initialSettings.workspaceMode);
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [offlineDismissed, setOfflineDismissed] = useState(false);
 
   const [hasServerGeminiKey, setHasServerGeminiKey] = useState(false);
-  const [useServerFallback, setUseServerFallback] = useState(true);
+  const [useServerFallback, setUseServerFallback] = useState(initialSettings.useServerFallback);
   const [connectedKeys, setConnectedKeys] = useState<ConnectedKey[]>([]);
 
   // Image CSV workspace state
   const [files, setFiles] = useState<DetectedImageFile[]>([]);
   const [folderName, setFolderName] = useState('');
-  const [selectedPlatforms, setSelectedPlatforms] = useState<StockPlatformId[]>([
-    'adobe_stock',
-    'shutterstock',
-    'istock',
-    'freepik',
-  ]);
-  const [targetFormats, setTargetFormats] = useState<TargetFormat[]>(['original']);
+  const [selectedPlatforms, setSelectedPlatforms] = useState<StockPlatformId[]>(
+    initialSettings.selectedPlatforms
+  );
+  const [targetFormats, setTargetFormats] = useState<TargetFormat[]>(initialSettings.targetFormats);
   const [includeCsv, setIncludeCsv] = useState(true);
-  const [includeExif, setIncludeExif] = useState<boolean>(() => {
-    try {
-      const raw = localStorage.getItem(EXPORT_PREFS_STORAGE_KEY);
-      if (!raw) return true;
-      const parsed = JSON.parse(raw) as { imageExif?: boolean };
-      return typeof parsed.imageExif === 'boolean' ? parsed.imageExif : true;
-    } catch {
-      return true;
-    }
-  });
+  const [includeExif, setIncludeExif] = useState<boolean>(initialSettings.includeExif);
   const [batchTotalFiles, setBatchTotalFiles] = useState(0);
   const [processedCount, setProcessedCount] = useState(0);
   const [retriesCount, setRetriesCount] = useState(0);
@@ -322,24 +429,16 @@ function WorkspaceApp() {
   // Video CSV workspace state
   const [videoFiles, setVideoFiles] = useState<DetectedVideoFile[]>([]);
   const [videoFolderName, setVideoFolderName] = useState('');
-  const [videoSelectedPlatforms, setVideoSelectedPlatforms] = useState<StockPlatformId[]>([
-    'adobe_stock',
-    'shutterstock',
-    'istock',
-    'freepik',
-  ]);
-  const [videoTargetFormats, setVideoTargetFormats] = useState<VideoTargetFormat[]>(['original']);
+  const [videoSelectedPlatforms, setVideoSelectedPlatforms] = useState<StockPlatformId[]>(
+    initialSettings.videoSelectedPlatforms
+  );
+  const [videoTargetFormats, setVideoTargetFormats] = useState<VideoTargetFormat[]>(
+    initialSettings.videoTargetFormats
+  );
   const [videoIncludeCsv, setVideoIncludeCsv] = useState(true);
-  const [videoIncludeExif, setVideoIncludeExif] = useState<boolean>(() => {
-    try {
-      const raw = localStorage.getItem(EXPORT_PREFS_STORAGE_KEY);
-      if (!raw) return true;
-      const parsed = JSON.parse(raw) as { videoExif?: boolean };
-      return typeof parsed.videoExif === 'boolean' ? parsed.videoExif : true;
-    } catch {
-      return true;
-    }
-  });
+  const [videoIncludeExif, setVideoIncludeExif] = useState<boolean>(
+    initialSettings.videoIncludeExif
+  );
   const [videoBatchTotalFiles, setVideoBatchTotalFiles] = useState(0);
   const [videoProcessedCount, setVideoProcessedCount] = useState(0);
   const [videoRetriesCount, setVideoRetriesCount] = useState(0);
@@ -414,6 +513,23 @@ function WorkspaceApp() {
     image: 0,
     video: 0,
   });
+  const activeAuthUidRef = useRef<string | null>(null);
+  const settingsHydratedUidRef = useRef<string | null>(null);
+  const lastSavedSettingsJsonRef = useRef<string>('');
+  const settingsSaveTimerRef = useRef<number | null>(null);
+
+  const applyAccountSettingsToState = useCallback((settings: AccountSettings) => {
+    setWorkspaceMode(settings.workspaceMode);
+    setSelectedPlatforms(settings.selectedPlatforms);
+    setTargetFormats(settings.targetFormats);
+    setIncludeExif(settings.includeExif);
+    setIncludeCsv(true);
+    setVideoSelectedPlatforms(settings.videoSelectedPlatforms);
+    setVideoTargetFormats(settings.videoTargetFormats);
+    setVideoIncludeExif(settings.videoIncludeExif);
+    setVideoIncludeCsv(true);
+    setUseServerFallback(settings.useServerFallback);
+  }, []);
 
   useEffect(() => {
     const probeStorageHealth = () => {
@@ -481,16 +597,29 @@ function WorkspaceApp() {
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (currentUser) => {
+      if (settingsSaveTimerRef.current !== null) {
+        window.clearTimeout(settingsSaveTimerRef.current);
+        settingsSaveTimerRef.current = null;
+      }
+      activeAuthUidRef.current = currentUser?.uid ?? null;
+      settingsHydratedUidRef.current = null;
+
       setUser(currentUser);
       setAuthReady(true);
       if (currentUser) {
         setHasCachedAuthHint(true);
         try {
           localStorage.setItem(AUTH_HINT_STORAGE_KEY, '1');
+          localStorage.setItem(LAST_UID_STORAGE_KEY, currentUser.uid);
         } catch {
           // ignore storage errors
         }
         setShowLoginModal(false);
+
+        // Immediately apply this account's cached settings (or clean defaults — never leak previous account)
+        const localSettings = loadLocalAccountSettings(currentUser.uid);
+        applyAccountSettingsToState(localSettings ?? DEFAULT_ACCOUNT_SETTINGS);
+        lastSavedSettingsJsonRef.current = localSettings ? JSON.stringify(localSettings) : '';
 
         let localCached: ConnectedKey[] = [];
         try {
@@ -519,11 +648,27 @@ function WorkspaceApp() {
 
         try {
           await syncUserProfile(currentUser);
-          const [cloudRecords, history] = await Promise.all([
+          const [cloudRecords, history, cloudSettings] = await Promise.all([
             fetchUserApiKeys(currentUser.uid),
             fetchRecentBatches(currentUser.uid),
+            fetchUserSettings(currentUser.uid).catch((settingsErr) => {
+              console.error('Failed to load saved account settings:', settingsErr);
+              return null;
+            }),
           ]);
+          if (activeAuthUidRef.current !== currentUser.uid) return;
+
           setRecentBatches(history);
+
+          if (cloudSettings) {
+            const sanitized = sanitizeAccountSettings(cloudSettings);
+            applyAccountSettingsToState(sanitized);
+            saveLocalAccountSettings(currentUser.uid, sanitized);
+            lastSavedSettingsJsonRef.current = JSON.stringify(sanitized);
+          } else {
+            lastSavedSettingsJsonRef.current = '';
+          }
+          settingsHydratedUidRef.current = currentUser.uid;
 
           const cloudKeys: ConnectedKey[] = cloudRecords
             .filter((rec) => FREE_PROVIDER_IDS.has(rec.providerId))
@@ -572,10 +717,14 @@ function WorkspaceApp() {
             }
           }
 
+          if (activeAuthUidRef.current !== currentUser.uid) return;
           setConnectedKeys(cloudKeys);
           persistLocalKeys(currentUser.uid, cloudKeys);
         } catch (err) {
           console.error(err);
+          if (activeAuthUidRef.current === currentUser.uid) {
+            settingsHydratedUidRef.current = currentUser.uid;
+          }
         }
         void Promise.all([
           loadSavedExportsFromR2(currentUser.uid),
@@ -586,11 +735,14 @@ function WorkspaceApp() {
         });
       } else {
         setHasCachedAuthHint(false);
+        lastSavedSettingsJsonRef.current = '';
         try {
           localStorage.removeItem(AUTH_HINT_STORAGE_KEY);
+          localStorage.removeItem(LAST_UID_STORAGE_KEY);
         } catch {
           // ignore storage errors
         }
+        applyAccountSettingsToState(DEFAULT_ACCOUNT_SETTINGS);
         setConnectedKeys([]);
         setRecentBatches([]);
         void Promise.all([loadSavedExportsFromR2(undefined), loadDailyQuotaFromR2(undefined)]).then(
@@ -602,7 +754,7 @@ function WorkspaceApp() {
       }
     });
     return unsub;
-  }, [persistLocalKeys]);
+  }, [applyAccountSettingsToState, persistLocalKeys]);
 
   const persistKeys = useCallback(
     (next: ConnectedKey[]) => {
@@ -698,7 +850,59 @@ function WorkspaceApp() {
     } catch {
       // ignore storage errors
     }
-  }, [includeExif, videoIncludeExif]);
+
+    const uid = user?.uid;
+    if (!uid || settingsHydratedUidRef.current !== uid) return;
+
+    const currentSettings = sanitizeAccountSettings({
+      workspaceMode,
+      selectedPlatforms,
+      targetFormats,
+      includeExif,
+      videoSelectedPlatforms,
+      videoTargetFormats,
+      videoIncludeExif,
+      useServerFallback,
+    });
+    const serialized = JSON.stringify(currentSettings);
+    saveLocalAccountSettings(uid, currentSettings);
+
+    if (serialized === lastSavedSettingsJsonRef.current) return;
+
+    if (settingsSaveTimerRef.current !== null) {
+      window.clearTimeout(settingsSaveTimerRef.current);
+    }
+    settingsSaveTimerRef.current = window.setTimeout(() => {
+      settingsSaveTimerRef.current = null;
+      if (activeAuthUidRef.current !== uid) return;
+      void saveUserSettings(uid, currentSettings)
+        .then(() => {
+          if (activeAuthUidRef.current === uid) {
+            lastSavedSettingsJsonRef.current = serialized;
+          }
+        })
+        .catch((err) => {
+          console.error('Failed to persist account settings:', err);
+        });
+    }, 900);
+
+    return () => {
+      if (settingsSaveTimerRef.current !== null) {
+        window.clearTimeout(settingsSaveTimerRef.current);
+        settingsSaveTimerRef.current = null;
+      }
+    };
+  }, [
+    user?.uid,
+    workspaceMode,
+    selectedPlatforms,
+    targetFormats,
+    includeExif,
+    videoSelectedPlatforms,
+    videoTargetFormats,
+    videoIncludeExif,
+    useServerFallback,
+  ]);
 
   const handleToggleIncludeCsv = useCallback(
     (mode: WorkspaceMode) => {
@@ -2499,6 +2703,7 @@ function WorkspaceApp() {
                   setHasCachedAuthHint(false);
                   try {
                     localStorage.removeItem(AUTH_HINT_STORAGE_KEY);
+                    localStorage.removeItem(LAST_UID_STORAGE_KEY);
                   } catch {
                     // ignore storage errors
                   }

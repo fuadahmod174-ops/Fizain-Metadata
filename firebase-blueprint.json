@@ -190,6 +190,76 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-account saved workspace and export settings synced across sessions and devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceMode": {
+          "type": "string",
+          "enum": ["image", "video"],
+          "description": "Last active workspace tab."
+        },
+        "selectedPlatforms": {
+          "type": "array",
+          "description": "Selected stock platforms for image exports (1 to 20 items)."
+        },
+        "targetFormats": {
+          "type": "array",
+          "description": "Selected output formats for image exports (1 to 12 items)."
+        },
+        "includeExif": {
+          "type": "boolean",
+          "description": "Whether EXIF / embedded media files are enabled for image exports."
+        },
+        "videoSelectedPlatforms": {
+          "type": "array",
+          "description": "Selected stock platforms for video exports (1 to 20 items)."
+        },
+        "videoTargetFormats": {
+          "type": "array",
+          "description": "Selected output formats for video exports (1 to 10 items)."
+        },
+        "videoIncludeExif": {
+          "type": "boolean",
+          "description": "Whether EXIF / embedded media files are enabled for video exports."
+        },
+        "useServerFallback": {
+          "type": "boolean",
+          "description": "Whether the built-in server fallback route is enabled."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceMode",
+        "selectedPlatforms",
+        "targetFormats",
+        "includeExif",
+        "videoSelectedPlatforms",
+        "videoTargetFormats",
+        "videoIncludeExif",
+        "useServerFallback",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -204,6 +274,10 @@
     "/users/{userId}/apiKeys/{keyId}": {
       "schema": { "$ref": "#/entities/UserApiKey" },
       "description": "User's saved AI provider API keys isolated strictly to the authenticated owner."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Per-account saved workspace and export preferences isolated strictly to the authenticated owner."
     }
   }
 }

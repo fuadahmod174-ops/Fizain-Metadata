@@ -106,7 +106,13 @@ export function getDetectedFileSize(item: DetectedImageFile): number {
 export function isSupportedImageFile(file: File): boolean {
   const name = file.name || '';
   const lower = name.toLowerCase();
-  if (!name || IGNORED_SYSTEM_FILES.has(lower) || name.startsWith('._')) {
+  if (
+    !name ||
+    IGNORED_SYSTEM_FILES.has(lower) ||
+    name.startsWith('._') ||
+    lower.endsWith('.csv') ||
+    file.type === 'text/csv'
+  ) {
     return false;
   }
   return true;

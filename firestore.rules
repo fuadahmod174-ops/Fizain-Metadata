@@ -151,6 +151,61 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidUserSettings(data, userId) {
+      return data.keys().hasAll([
+        'ownerId',
+        'workspaceMode',
+        'selectedPlatforms',
+        'targetFormats',
+        'includeExif',
+        'videoSelectedPlatforms',
+        'videoTargetFormats',
+        'videoIncludeExif',
+        'useServerFallback',
+        'createdAt',
+        'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'workspaceMode',
+          'selectedPlatforms',
+          'targetFormats',
+          'includeExif',
+          'videoSelectedPlatforms',
+          'videoTargetFormats',
+          'videoIncludeExif',
+          'useServerFallback',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.workspaceMode in ['image', 'video']
+        && data.selectedPlatforms is list
+        && data.selectedPlatforms.size() >= 1
+        && data.selectedPlatforms.size() <= 20
+        && data.selectedPlatforms[0] is string
+        && data.targetFormats is list
+        && data.targetFormats.size() >= 1
+        && data.targetFormats.size() <= 12
+        && data.targetFormats[0] is string
+        && data.includeExif is bool
+        && data.videoSelectedPlatforms is list
+        && data.videoSelectedPlatforms.size() >= 1
+        && data.videoSelectedPlatforms.size() <= 20
+        && data.videoSelectedPlatforms[0] is string
+        && data.videoTargetFormats is list
+        && data.videoTargetFormats.size() >= 1
+        && data.videoTargetFormats.size() <= 10
+        && data.videoTargetFormats[0] is string
+        && data.videoIncludeExif is bool
+        && data.useServerFallback is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
@@ -229,6 +284,43 @@ service cloud.firestore {
           && isValidId(keyId)
           && isOwner(userId)
           && existing().ownerId == request.auth.uid;
+      }
+
+      match /settings/{settingId} {
+        allow get: if isValidId(userId)
+          && isValidId(settingId)
+          && settingId == 'preferences'
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && isValidId(settingId)
+          && settingId == 'preferences'
+          && isOwner(userId)
+          && isValidUserSettings(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(settingId)
+          && settingId == 'preferences'
+          && isOwner(userId)
+          && isValidUserSettings(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'workspaceMode',
+            'selectedPlatforms',
+            'targetFormats',
+            'includeExif',
+            'videoSelectedPlatforms',
+            'videoTargetFormats',
+            'videoIncludeExif',
+            'useServerFallback',
+            'updatedAt'
+          ]);
+        allow delete: if false;
       }
     }
   }

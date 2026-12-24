@@ -398,3 +398,87 @@ export async function deleteUserApiKey(uid: string, keyId: string): Promise<void
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export interface UserSettingsRecord {
+  ownerId: string;
+  workspaceMode: 'image' | 'video';
+  selectedPlatforms: string[];
+  targetFormats: string[];
+  includeExif: boolean;
+  videoSelectedPlatforms: string[];
+  videoTargetFormats: string[];
+  videoIncludeExif: boolean;
+  useServerFallback: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+const knownSettingsDocUids = new Set<string>();
+
+export async function fetchUserSettings(uid: string): Promise<UserSettingsRecord | null> {
+  const path = `users/${uid}/settings/preferences`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'settings', 'preferences'));
+    if (!snap.exists()) {
+      knownSettingsDocUids.delete(uid);
+      return null;
+    }
+    knownSettingsDocUids.add(uid);
+    return snap.data() as UserSettingsRecord;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveUserSettings(
+  uid: string,
+  settings: Omit<UserSettingsRecord, 'ownerId' | 'createdAt' | 'updatedAt'>
+): Promise<void> {
+  const path = `users/${uid}/settings/preferences`;
+  try {
+    if (auth.currentUser && !syncedProfileUids.has(uid)) {
+      await syncUserProfile(auth.currentUser);
+    }
+
+    const cleanArray = (arr: string[], maxLen: number, fallback: string): string[] => {
+      const unique = Array.from(
+        new Set(
+          (Array.isArray(arr) ? arr : [])
+            .map((v) => String(v).trim().slice(0, 60))
+            .filter(Boolean)
+        )
+      ).slice(0, maxLen);
+      return unique.length > 0 ? unique : [fallback];
+    };
+
+    const fields = {
+      workspaceMode: settings.workspaceMode === 'video' ? 'video' : 'image',
+      selectedPlatforms: cleanArray(settings.selectedPlatforms, 20, 'adobe_stock'),
+      targetFormats: cleanArray(settings.targetFormats, 12, 'original'),
+      includeExif: Boolean(settings.includeExif),
+      videoSelectedPlatforms: cleanArray(settings.videoSelectedPlatforms, 20, 'adobe_stock'),
+      videoTargetFormats: cleanArray(settings.videoTargetFormats, 10, 'original'),
+      videoIncludeExif: Boolean(settings.videoIncludeExif),
+      useServerFallback: Boolean(settings.useServerFallback),
+      updatedAt: serverTimestamp(),
+    };
+
+    const ref = doc(db, 'users', uid, 'settings', 'preferences');
+    if (knownSettingsDocUids.has(uid)) {
+      await updateDoc(ref, fields);
+    } else {
+      await setDoc(ref, {
+        ownerId: uid,
+        ...fields,
+        createdAt: serverTimestamp(),
+      });
+      knownSettingsDocUids.add(uid);
+    }
+  } catch (error) {
+    // If doc didn't exist yet on update race, fall back once to create
+    if (knownSettingsDocUids.has(uid)) {
+      knownSettingsDocUids.delete(uid);
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
