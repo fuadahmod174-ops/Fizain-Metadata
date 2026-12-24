@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpen, Images, Play, Square, Check, Trash2 } from 'lucide-react';
+import { WaterLoadingOverlay } from './WaterLoadingOverlay';
 import {
   STOCK_PLATFORMS,
   type StockPlatformId,
@@ -24,6 +25,8 @@ interface FolderExportSectionProps {
   includeCsv: boolean;
   includeExif: boolean;
   isProcessing: boolean;
+  processedCount?: number;
+  totalFiles?: number;
   canStart: boolean;
   uploadProgress?: { done: number; total: number } | null;
   onRequireAuth: () => void;
@@ -67,6 +70,8 @@ export function FolderExportSection({
   includeCsv,
   includeExif,
   isProcessing,
+  processedCount = 0,
+  totalFiles = 0,
   canStart,
   uploadProgress,
   onRequireAuth,
@@ -412,10 +417,20 @@ export function FolderExportSection({
               <button
                 type="button"
                 onClick={onStopBatch}
-                className="btn-3d-dark py-2.5 px-5 rounded-xl text-xs sm:text-sm font-bold text-red-300 border-red-600/50 inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                title="Click to stop processing"
+                className="btn-water-active py-2.5 px-5 rounded-xl text-xs sm:text-sm font-bold text-white inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0 min-w-[168px]"
               >
-                <Square className="w-3.5 h-3.5 fill-current" />
-                <span>Stop</span>
+                <WaterLoadingOverlay
+                  progressPct={
+                    totalFiles > 0 ? Math.round((processedCount / totalFiles) * 100) : null
+                  }
+                />
+                <Square className="w-3.5 h-3.5 fill-current relative z-10 drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]" />
+                <span className="relative z-10 drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)] tabular-nums">
+                  {totalFiles > 0
+                    ? `Reading ${processedCount}/${totalFiles} · Stop`
+                    : 'Processing · Stop'}
+                </span>
               </button>
             )}
           </div>

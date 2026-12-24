@@ -163,7 +163,7 @@ export async function runHighSpeedBatch(params: {
   }
 
   const concurrency = Math.min(
-    48,
+    64,
     Math.max(1, pool.reduce((sum, k) => sum + k.maxInFlight, 0))
   );
   let lastExhaustedReason = '';
@@ -245,7 +245,7 @@ export async function runHighSpeedBatch(params: {
 
   // Look-ahead media preparation cache so workers don't stall decoding/resizing images or video frames sequentially
   const compressedCache = new Map<number, Promise<PreparedVisualPayload>>();
-  const prefetchAhead = Math.min(16, Math.max(6, concurrency));
+  const prefetchAhead = Math.min(24, Math.max(8, concurrency));
   const ensurePrefetched = (idx: number) => {
     if (idx < 0 || idx >= files.length || signal.aborted || fatalAuthStop) return;
     if (!compressedCache.has(idx)) {

@@ -1,5 +1,6 @@
 import {
   getRelativePath,
+  isDirectSelectedFolderFile,
   isSupportedImageFile,
   readDroppedFilesByPredicate,
   renderFallbackDescriptorJpeg,
@@ -39,7 +40,7 @@ export function extractVideoFolderName(items: DetectedVideoFile[]): string {
 
 export function normalizeSelectedVideoFiles(rawFiles: File[]): DetectedVideoFile[] {
   return rawFiles
-    .filter(isSupportedVideoFile)
+    .filter((file) => isSupportedVideoFile(file) && isDirectSelectedFolderFile(getRelativePath(file)))
     .map((file) => ({
       file,
       relativePath: getRelativePath(file),
@@ -116,7 +117,7 @@ function waitForVideoFrameReady(video: HTMLVideoElement, filename: string): Prom
       } else {
         finish(new Error(`Timed out decoding ${filename} in browser.`));
       }
-    }, 7000);
+    }, 5500);
 
     video.addEventListener('loadeddata', onReady);
     video.addEventListener('canplay', onReady);
@@ -271,12 +272,24 @@ export async function extractVideoStoryboardForAI(file: File): Promise<VideoStor
       height: srcH,
     };
   } catch {
-    const fallbackBase64 = renderFallbackDescriptorJpeg(file, 'STOCK VIDEO');
-    if (fallbackBase64) {
-      return {
-        base64: fallbackBase64,
-        mimeType: 'image/jpeg',
-      };
+    try {
+      const { decodeNonNativeFileToBase64, extractEmbeddedMetadataHints } = await import(
+        './universalFileDecoder'
+      );
+      const decoded = await decodeNonNativeFileToBase64(file);
+      if (decoded) {
+        return { base64: decoded, mimeType: 'image/jpeg' };
+      }
+      const hints = await extractEmbeddedMetadataHints(file);
+      const fallbackBase64 = renderFallbackDescriptorJpeg(file, 'STOCK VIDEO', hints);
+      if (fallbackBase64) {
+        return { base64: fallbackBase64, mimeType: 'image/jpeg' };
+      }
+    } catch {
+      const fallbackBase64 = renderFallbackDescriptorJpeg(file, 'STOCK VIDEO');
+      if (fallbackBase64) {
+        return { base64: fallbackBase64, mimeType: 'image/jpeg' };
+      }
     }
     throw new Error(`Unable to prepare preview for ${file.name}`);
   } finally {

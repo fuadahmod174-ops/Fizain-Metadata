@@ -14,6 +14,7 @@ import {
   ArrowUpRight,
   ShieldCheck,
 } from 'lucide-react';
+import { WaterLoadingOverlay } from './WaterLoadingOverlay';
 import {
   resolveCsvFilename,
   type ExtractedMetadataItem,
@@ -282,10 +283,21 @@ export function DashboardSection({
                     targetFormats.length === 0)
               }
               onClick={!hasStoredMedia && savedZips.length > 0 ? onDownloadAllSavedZips : onDownloadCsvs}
-              className="btn-3d-red py-2 px-4 rounded-lg text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+              className={`${
+                isExporting ? 'btn-water-active' : 'btn-3d-red disabled:opacity-40'
+              } py-2 px-4 rounded-lg text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0`}
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>
+              {isExporting && (
+                <WaterLoadingOverlay
+                  progressPct={
+                    exportProgress && exportProgress.total > 0
+                      ? Math.round((exportProgress.done / exportProgress.total) * 100)
+                      : null
+                  }
+                />
+              )}
+              <Download className="w-3.5 h-3.5 relative z-10 drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]" />
+              <span className="relative z-10 drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]">
                 {isExporting
                   ? exportProgress
                     ? exportProgress.total > 0

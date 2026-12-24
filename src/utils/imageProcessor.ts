@@ -64,9 +64,16 @@ export function extractFolderName(items: DetectedImageFile[]): string {
   return `Batch (${items.length} files)`;
 }
 
+export function isDirectSelectedFolderFile(relativePath: string): boolean {
+  const parts = relativePath.split('/').filter(Boolean);
+  // Direct multi-file selection has 1 part ("file.jpg"); selected root folder has 2 parts ("Folder/file.jpg").
+  // Anything with 3+ parts ("Folder/Subfolder/file.jpg") lives inside a nested subfolder and is excluded.
+  return parts.length <= 2;
+}
+
 export function normalizeSelectedFiles(rawFiles: File[]): DetectedImageFile[] {
   return rawFiles
-    .filter(isSupportedImageFile)
+    .filter((file) => isSupportedImageFile(file) && isDirectSelectedFolderFile(getRelativePath(file)))
     .map((file) => ({
       file,
       relativePath: getRelativePath(file),
@@ -83,7 +90,8 @@ export async function readDroppedFilesByPredicate(
   const collected: DetectedImageFile[] = [];
   let rootFolderName = '';
 
-  const readEntry = async (entry: FileSystemEntry, parentPath: string): Promise<void> => {
+  // Only read direct files of the dropped folder (depth 0 -> 1). Never recurse into inner subfolders.
+  const readEntry = async (entry: FileSystemEntry, parentPath: string, depth: number): Promise<void> => {
     if (entry.isFile) {
       const fileEntry = entry as FileSystemFileEntry;
       await new Promise<void>((resolve) => {
@@ -98,7 +106,7 @@ export async function readDroppedFilesByPredicate(
           () => resolve()
         );
       });
-    } else if (entry.isDirectory) {
+    } else if (entry.isDirectory && depth === 0) {
       if (!rootFolderName) rootFolderName = entry.name;
       const nextPath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
       const dirEntry = entry as FileSystemDirectoryEntry;
@@ -112,7 +120,10 @@ export async function readDroppedFilesByPredicate(
                 return;
               }
               for (const child of entries) {
-                await readEntry(child, nextPath);
+                if (child.isFile) {
+                  await readEntry(child, nextPath, depth + 1);
+                }
+                // Intentionally skip nested subfolders inside the selected folder
               }
               readBatch();
             },
@@ -130,7 +141,7 @@ export async function readDroppedFilesByPredicate(
 
   if (entries.length > 0) {
     for (const entry of entries) {
-      await readEntry(entry, '');
+      await readEntry(entry, '', 0);
     }
   } else {
     const rawFiles = Array.from(dataTransfer.files || []).filter(predicate);
@@ -257,10 +268,14 @@ async function extractEmbeddedJpegPreview(file: File): Promise<Blob | null> {
   return null;
 }
 
-export function renderFallbackDescriptorJpeg(file: File, kindLabel: string): string {
+export function renderFallbackDescriptorJpeg(
+  file: File,
+  kindLabel: string,
+  extraHints: string[] = []
+): string {
   const canvas = document.createElement('canvas');
-  canvas.width = 420;
-  canvas.height = 240;
+  canvas.width = 480;
+  canvas.height = 270;
   try {
     const ctx = canvas.getContext('2d');
     if (!ctx) return '';
@@ -275,18 +290,28 @@ export function renderFallbackDescriptorJpeg(file: File, kindLabel: string): str
 
     ctx.fillStyle = '#ef4444';
     ctx.font = 'bold 20px sans-serif';
-    ctx.fillText(`${kindLabel} (${ext})`, 28, 60);
+    ctx.fillText(`${kindLabel} (${ext})`, 28, 56);
 
     ctx.fillStyle = '#f4f4f5';
     ctx.font = 'bold 18px sans-serif';
-    ctx.fillText(stem.slice(0, 38) || file.name.slice(0, 38), 28, 118);
+    ctx.fillText(stem.slice(0, 42) || file.name.slice(0, 42), 28, 108);
 
     ctx.fillStyle = '#a1a1aa';
-    ctx.font = '14px monospace';
-    ctx.fillText(`File: ${file.name.slice(0, 44)}`, 28, 162);
-    ctx.fillText(`Size: ${Math.max(1, Math.round(file.size / 1024))} KB`, 28, 190);
+    ctx.font = '13px monospace';
+    ctx.fillText(`File: ${file.name.slice(0, 48)}`, 28, 148);
+    ctx.fillText(`Size: ${Math.max(1, Math.round(file.size / 1024))} KB`, 28, 174);
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+    if (extraHints.length > 0) {
+      ctx.fillStyle = '#e4e4e7';
+      ctx.font = '13px sans-serif';
+      ctx.fillText(`Info: ${extraHints[0].slice(0, 52)}`, 28, 210);
+      if (extraHints[1]) {
+        ctx.fillStyle = '#d4d4d8';
+        ctx.fillText(`${extraHints[1].slice(0, 58)}`, 28, 234);
+      }
+    }
+
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.75);
     return dataUrl.split(',')[1] || '';
   } finally {
     canvas.width = 0;
@@ -294,12 +319,56 @@ export function renderFallbackDescriptorJpeg(file: File, kindLabel: string): str
   }
 }
 
+const NON_NATIVE_DESIGN_EXTS = new Set([
+  'psd',
+  'psb',
+  'ai',
+  'pdf',
+  'eps',
+  'tif',
+  'tiff',
+  'zip',
+  'raw',
+  'cr2',
+  'cr3',
+  'nef',
+  'arw',
+  'dng',
+  'orf',
+  'rw2',
+  'heic',
+  'heif',
+]);
+
 /**
- * Normalizes any image, vector, RAW, PSD, PDF, or design file into a compact JPEG for AI analysis.
- * Never drops non-browser formats: falls back to embedded JPEG preview extraction or descriptor visual.
+ * Normalizes ANY image, vector, PSD, PSB, AI, PDF, EPS, TIFF, ZIP, RAW, or design file into a
+ * compact JPEG for AI analysis. Uses real decoders for PSD/AI/PDF/TIFF/EPS/ZIP and fast embedded
+ * preview scanning so the AI sees the actual artwork — and NEVER drops or skips any file.
  */
 export async function compressImageForAI(file: File): Promise<{ base64: string; mimeType: string }> {
   const MAX_BASE64_CHARS = 1_800_000;
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+
+  // Fast path: real decoder for PSD/PSB/AI/PDF/EPS/TIFF/ZIP/RAW so we never waste time on failing <img> decode
+  if (NON_NATIVE_DESIGN_EXTS.has(ext)) {
+    try {
+      const { decodeNonNativeFileToBase64, extractEmbeddedMetadataHints } = await import(
+        './universalFileDecoder'
+      );
+      const decoded = await decodeNonNativeFileToBase64(file);
+      if (decoded) {
+        return { base64: decoded, mimeType: 'image/jpeg' };
+      }
+      const hints = await extractEmbeddedMetadataHints(file);
+      const fallbackWithHints = renderFallbackDescriptorJpeg(file, 'STOCK ASSET', hints);
+      if (fallbackWithHints) {
+        return { base64: fallbackWithHints, mimeType: 'image/jpeg' };
+      }
+    } catch {
+      // fall through to standard descriptor fallback
+    }
+  }
+
   let bitmap: ImageBitmap | null = null;
   let imgEl: HTMLImageElement | null = null;
 
@@ -348,7 +417,23 @@ export async function compressImageForAI(file: File): Promise<{ base64: string; 
       return { base64: finalBase64, mimeType: 'image/jpeg' };
     }
   } catch {
-    // Non-raster / vector / RAW / archive fallback so NO file is ever skipped
+    // Unknown format fallback — try full embedded preview scan + metadata hints before descriptor card
+    try {
+      const { scanEmbeddedJpegPreviewBase64, extractEmbeddedMetadataHints } = await import(
+        './universalFileDecoder'
+      );
+      const scanned = await scanEmbeddedJpegPreviewBase64(file);
+      if (scanned) {
+        return { base64: scanned, mimeType: 'image/jpeg' };
+      }
+      const hints = await extractEmbeddedMetadataHints(file);
+      const descriptor = renderFallbackDescriptorJpeg(file, 'STOCK ASSET', hints);
+      if (descriptor) {
+        return { base64: descriptor, mimeType: 'image/jpeg' };
+      }
+    } catch {
+      // fall through
+    }
   } finally {
     if (bitmap) {
       bitmap.close();

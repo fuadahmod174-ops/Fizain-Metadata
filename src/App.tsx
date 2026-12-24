@@ -2728,6 +2728,8 @@ function WorkspaceApp() {
                 includeCsv={includeCsv}
                 includeExif={includeExif}
                 isProcessing={activeJobMode === 'image'}
+                processedCount={processedCount}
+                totalFiles={files.length || batchTotalFiles || results.length + failedFiles.length}
                 canStart={canStartImage}
                 uploadProgress={uploadProgressByMode.image}
                 onRequireAuth={() => void handleDirectGoogleLogin()}
@@ -2752,6 +2754,10 @@ function WorkspaceApp() {
                 includeCsv={videoIncludeCsv}
                 includeExif={videoIncludeExif}
                 isProcessing={activeJobMode === 'video'}
+                processedCount={videoProcessedCount}
+                totalFiles={
+                  videoFiles.length || videoBatchTotalFiles || videoResults.length + videoFailedFiles.length
+                }
                 canStart={canStartVideo}
                 uploadProgress={uploadProgressByMode.video}
                 onRequireAuth={() => void handleDirectGoogleLogin()}

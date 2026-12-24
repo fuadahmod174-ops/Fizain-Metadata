@@ -1557,7 +1557,7 @@ export async function downloadSelectedPlatformCsvs(
   let completedTasks = 0;
 
   // Process media in bounded parallel waves so packaging stays fast without spiking memory
-  const WAVE_SIZE = mediaMode === 'video' ? 4 : 12;
+  const WAVE_SIZE = mediaMode === 'video' ? 6 : 20;
   for (let i = 0; i < mediaTasks.length; i += WAVE_SIZE) {
     const wave = mediaTasks.slice(i, i + WAVE_SIZE);
     const prepared = await Promise.all(
