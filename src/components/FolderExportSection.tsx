@@ -6,12 +6,10 @@ import {
   Square,
   Check,
   Trash2,
-  SlidersHorizontal,
   CheckCircle2,
   Loader2,
 } from 'lucide-react';
 import { WaterLoadingOverlay } from './WaterLoadingOverlay';
-import { FolderPickerModal } from './FolderPickerModal';
 import {
   STOCK_PLATFORMS,
   type StockPlatformId,
@@ -100,7 +98,6 @@ export function FolderExportSection({
   const folderInputRef = useRef<HTMLInputElement>(null);
   const filesInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [isFolderModalOpen, setIsFolderModalOpen] = useState(false);
   const [previewLimit, setPreviewLimit] = useState(250);
 
   // Create lightweight preview URLs only for browser-renderable local images (up to previewLimit)
@@ -166,7 +163,7 @@ export function FolderExportSection({
       onRequireAuth();
       return;
     }
-    setIsFolderModalOpen(true);
+    folderInputRef.current?.click();
   };
 
   const handleOpenFiles = () => {
@@ -174,7 +171,7 @@ export function FolderExportSection({
       onRequireAuth();
       return;
     }
-    setIsFolderModalOpen(true);
+    filesInputRef.current?.click();
   };
 
   const jpgCount = useMemo(
@@ -256,11 +253,9 @@ export function FolderExportSection({
                     type="button"
                     disabled={isProcessing}
                     onClick={handleOpenFolder}
-                    title="Open custom folder browser & settings"
-                    className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
-                    <SlidersHorizontal className="w-3 h-3 text-red-400" />
-                    <span>Folder UI</span>
+                    Change
                   </button>
                   {!isProcessing && (
                     <button
@@ -565,17 +560,6 @@ export function FolderExportSection({
           </p>
         </div>
       </div>
-      <FolderPickerModal
-        open={isFolderModalOpen}
-        mode="image"
-        initialFiles={files}
-        initialFolderName={folderName}
-        uploadProgress={uploadProgress}
-        onClose={() => setIsFolderModalOpen(false)}
-        onConfirm={(selected, nextName) => {
-          onFilesSelected(selected, nextName);
-        }}
-      />
     </section>
   );
 }

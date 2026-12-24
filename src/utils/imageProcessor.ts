@@ -340,67 +340,6 @@ export async function readDroppedFilesByPredicate(
   };
 }
 
-type DirectoryPickerWindow = Window & {
-  showDirectoryPicker?: (opts?: { mode?: 'read' }) => Promise<FileSystemDirectoryHandle>;
-};
-
-export function supportsDirectoryPicker(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof (window as DirectoryPickerWindow).showDirectoryPicker === 'function'
-  );
-}
-
-export async function pickFolderWithWebUiFallback(): Promise<{
-  files: File[];
-  folderName: string;
-  cancelled?: boolean;
-  unsupported?: boolean;
-}> {
-  const win = window as DirectoryPickerWindow;
-  if (typeof win.showDirectoryPicker !== 'function') {
-    return { files: [], folderName: '', unsupported: true };
-  }
-
-  try {
-    const dirHandle = await win.showDirectoryPicker({ mode: 'read' });
-    const files: File[] = [];
-    const rootName = dirHandle.name || 'Selected Folder';
-
-    // Walk up to 2 levels so user can toggle Root-Only vs Subfolders inside our custom web modal
-    const walk = async (handle: FileSystemDirectoryHandle, prefix: string, depth: number) => {
-      const iterable = handle as unknown as {
-        entries(): AsyncIterable<[string, FileSystemHandle]>;
-      };
-      for await (const [name, entry] of iterable.entries()) {
-        if (entry.kind === 'file') {
-          const fh = entry as FileSystemFileHandle;
-          try {
-            const file = await fh.getFile();
-            Object.defineProperty(file, 'webkitRelativePath', {
-              value: `${prefix}/${name}`,
-              configurable: true,
-            });
-            files.push(file);
-          } catch {
-            // skip unreadable file
-          }
-        } else if (entry.kind === 'directory' && depth < 1) {
-          await walk(entry as FileSystemDirectoryHandle, `${prefix}/${name}`, depth + 1);
-        }
-      }
-    };
-
-    await walk(dirHandle, rootName, 0);
-    return { files, folderName: rootName };
-  } catch (err: unknown) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      return { files: [], folderName: '', cancelled: true };
-    }
-    return { files: [], folderName: '', unsupported: true };
-  }
-}
-
 export async function readDroppedItems(
   dataTransfer: DataTransfer
 ): Promise<{ files: DetectedImageFile[]; folderName: string }> {
