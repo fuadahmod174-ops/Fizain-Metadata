@@ -55,7 +55,7 @@ function makePreviewCacheKey(file: File): string {
   return `${file.name}::${file.size}::${file.lastModified}`;
 }
 
-function getCachedPreview(file: File): EncodedPreviewResult | null {
+export function getCachedPreview(file: File): EncodedPreviewResult | null {
   if (file.size <= 0) return null;
   const key = makePreviewCacheKey(file);
   const hit = previewMemoryCache.get(key);

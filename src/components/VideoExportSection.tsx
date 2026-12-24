@@ -6,10 +6,11 @@ import {
   Square,
   Check,
   Trash2,
-  CheckCircle2,
-  Loader2,
+  Plus,
+  FolderPlus,
 } from 'lucide-react';
 import { WaterLoadingOverlay } from './WaterLoadingOverlay';
+import { SelectedFilesPreview } from './SelectedFilesPreview';
 import {
   STOCK_VIDEO_PLATFORMS,
   type StockPlatformId,
@@ -20,7 +21,7 @@ import {
   readDroppedVideoItems,
   type DetectedVideoFile,
 } from '../utils/videoProcessor';
-import { getDetectedFileName, getDetectedFileSize } from '../utils/imageProcessor';
+import { getDetectedFileName } from '../utils/imageProcessor';
 import type { VideoTargetFormat } from '../lib/firebase';
 
 interface VideoExportSectionProps {
@@ -38,6 +39,8 @@ interface VideoExportSectionProps {
   uploadProgress?: { done: number; total: number } | null;
   onRequireAuth: () => void;
   onFilesSelected: (files: DetectedVideoFile[], folderName: string) => void;
+  onAddFiles: (files: DetectedVideoFile[], label?: string) => void;
+  onRemoveFile: (relativePath: string) => void;
   onClearFiles: () => void;
   onTogglePlatform: (id: StockPlatformId) => void;
   onSelectAllPlatforms: () => void;
@@ -60,13 +63,6 @@ export const VIDEO_FORMAT_OPTIONS: Array<{ id: VideoTargetFormat; label: string 
   { id: 'zip', label: '.zip' },
 ];
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
 export function VideoExportSection({
   isSignedIn,
   files,
@@ -82,6 +78,8 @@ export function VideoExportSection({
   uploadProgress,
   onRequireAuth,
   onFilesSelected,
+  onAddFiles,
+  onRemoveFile,
   onClearFiles,
   onTogglePlatform,
   onSelectAllPlatforms,
@@ -94,25 +92,9 @@ export function VideoExportSection({
 }: VideoExportSectionProps) {
   const folderInputRef = useRef<HTMLInputElement>(null);
   const filesInputRef = useRef<HTMLInputElement>(null);
+  const addFolderInputRef = useRef<HTMLInputElement>(null);
+  const addFilesInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [previewLimit, setPreviewLimit] = useState(250);
-
-  const previews = useMemo(() => {
-    return files.slice(0, previewLimit).map((item) => {
-      const slashIdx = item.relativePath.lastIndexOf('/');
-      const folderPart = slashIdx > 0 ? item.relativePath.slice(0, slashIdx) : '';
-      const name = getDetectedFileName(item);
-      const sizeBytes = getDetectedFileSize(item);
-      const ext = name.split('.').pop()?.toUpperCase() || 'VID';
-      return {
-        relativePath: item.relativePath,
-        folderPart,
-        name,
-        ext: ext.slice(0, 5),
-        size: formatBytes(sizeBytes),
-      };
-    });
-  }, [files, previewLimit]);
 
   const handleFolderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const picked = normalizeSelectedVideoFiles(Array.from(e.target.files || []));
@@ -130,6 +112,22 @@ export function VideoExportSection({
     e.target.value = '';
   };
 
+  const handleAddFolderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = normalizeSelectedVideoFiles(Array.from(e.target.files || []));
+    if (picked.length > 0) {
+      onAddFiles(picked, extractVideoFolderName(picked));
+    }
+    e.target.value = '';
+  };
+
+  const handleAddFilesChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = normalizeSelectedVideoFiles(Array.from(e.target.files || []));
+    if (picked.length > 0) {
+      onAddFiles(picked);
+    }
+    e.target.value = '';
+  };
+
   const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
@@ -140,7 +138,11 @@ export function VideoExportSection({
     }
     const { files: dropped, folderName: name } = await readDroppedVideoItems(e.dataTransfer);
     if (dropped.length > 0) {
-      onFilesSelected(dropped, name);
+      if (files.length > 0) {
+        onAddFiles(dropped, name);
+      } else {
+        onFilesSelected(dropped, name);
+      }
     }
   };
 
@@ -158,6 +160,22 @@ export function VideoExportSection({
       return;
     }
     filesInputRef.current?.click();
+  };
+
+  const handleTriggerAddFolder = () => {
+    if (!isSignedIn) {
+      onRequireAuth();
+      return;
+    }
+    addFolderInputRef.current?.click();
+  };
+
+  const handleTriggerAddFiles = () => {
+    if (!isSignedIn) {
+      onRequireAuth();
+      return;
+    }
+    addFilesInputRef.current?.click();
   };
 
   const formatSummary = useMemo(() => {
@@ -231,12 +249,13 @@ export function VideoExportSection({
               </div>
             </div>
           ) : (
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
+            <div className="flex-1 flex flex-col justify-between gap-3 py-1">
+              <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-white truncate">{folderName}</p>
-                  <p className="text-[11px] text-red-400 font-mono tabular-nums">
-                    {files.length} total {formatSummary ? `· ${formatSummary}` : ''}
+                  <p className="text-[11px] text-red-400 font-mono tabular-nums mt-0.5">
+                    {files.length} {files.length === 1 ? 'video' : 'videos'} ready
+                    {formatSummary ? ` · ${formatSummary}` : ''}
                     {uploadProgress && uploadProgress.total > 0
                       ? uploadProgress.done < uploadProgress.total
                         ? ` · Saving ${uploadProgress.done}/${uploadProgress.total}`
@@ -245,110 +264,50 @@ export function VideoExportSection({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                {!isProcessing && (
                   <button
                     type="button"
-                    disabled={isProcessing}
-                    onClick={handleOpenFolder}
-                    className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    onClick={onClearFiles}
+                    title="Clear all selected videos"
+                    className="btn-3d-dark p-1.5 rounded-lg text-zinc-400 hover:text-red-400 cursor-pointer shrink-0"
                   >
-                    Change
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
-                  {!isProcessing && (
-                    <button
-                      type="button"
-                      onClick={onClearFiles}
-                      title="Clear selection"
-                      className="btn-3d-dark p-1.5 rounded-lg text-zinc-400 hover:text-red-400 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {uploadProgress && uploadProgress.total > 0 && uploadProgress.done < uploadProgress.total && (
-                <div className="h-1.5 rounded-full bg-black/60 overflow-hidden border border-white/5">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-red-700 via-red-500 to-rose-400 transition-all duration-200"
-                    style={{
-                      width: `${Math.min(
-                        100,
-                        Math.round((uploadProgress.done / Math.max(1, uploadProgress.total)) * 100)
-                      )}%`,
-                    }}
-                  />
-                </div>
-              )}
-
-              {/* Lightweight file list showing all selected videos with live upload status */}
-              <div className="bg-black/45 border border-white/6 rounded-lg max-h-48 overflow-y-auto divide-y divide-white/5">
-                {previews.map((item, idx) => {
-                  const isSaved = Boolean(uploadProgress && idx < uploadProgress.done);
-                  const isSaving = Boolean(
-                    uploadProgress &&
-                      uploadProgress.done < uploadProgress.total &&
-                      idx >= uploadProgress.done &&
-                      idx < uploadProgress.done + 6
-                  );
-                  return (
-                    <div
-                      key={item.relativePath}
-                      className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px]"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="w-8 h-7 rounded border border-red-500/25 bg-red-950/30 text-red-300 font-mono text-[9px] font-bold flex items-center justify-center shrink-0">
-                          {item.ext}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="font-mono text-zinc-100 truncate" title={item.name}>
-                            {item.name}
-                          </p>
-                          {item.folderPart && (
-                            <p
-                              className="font-mono text-[10px] text-zinc-500 truncate"
-                              title={item.relativePath}
-                            >
-                              {item.folderPart}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {isSaved ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                        ) : isSaving ? (
-                          <Loader2 className="w-3.5 h-3.5 text-red-400 animate-spin" />
-                        ) : null}
-                        <span className="text-zinc-500 font-mono tabular-nums">
-                          {item.size}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-                {files.length > previews.length && (
-                  <div className="px-2 py-1.5 text-[11px] text-zinc-400 flex items-center justify-between gap-2 font-mono">
-                    <span>+{files.length - previews.length} more videos queued</span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewLimit((n) => n + 250)}
-                        className="text-zinc-300 hover:text-white cursor-pointer"
-                      >
-                        +250
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewLimit(files.length)}
-                        className="text-red-400 hover:text-red-300 cursor-pointer"
-                      >
-                        Show All ({files.length})
-                      </button>
-                    </div>
-                  </div>
                 )}
               </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={handleTriggerAddFiles}
+                  className="btn-3d-red px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Videos</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={handleTriggerAddFolder}
+                  className="btn-3d-dark px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-zinc-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <FolderPlus className="w-3.5 h-3.5 text-red-400" />
+                  <span>Add Folder</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={handleOpenFolder}
+                  className="btn-3d-dark px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-zinc-300 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  Change
+                </button>
+              </div>
+
+              <p className="text-[11px] text-zinc-500">
+                Drop more videos/folders here, or preview, remove, and add more below.
+              </p>
             </div>
           )}
 
@@ -365,6 +324,21 @@ export function VideoExportSection({
             type="file"
             multiple
             onChange={handleFilesChange}
+            className="hidden"
+          />
+          <input
+            ref={addFolderInputRef}
+            type="file"
+            multiple
+            {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+            onChange={handleAddFolderChange}
+            className="hidden"
+          />
+          <input
+            ref={addFilesInputRef}
+            type="file"
+            multiple
+            onChange={handleAddFilesChange}
             className="hidden"
           />
         </div>
@@ -550,6 +524,20 @@ export function VideoExportSection({
           </p>
         </div>
       </div>
+
+      {/* Full-Width Immediate Video Frame Preview Gallery with Add More & Remove per File */}
+      <SelectedFilesPreview
+        mode="video"
+        files={files}
+        folderName={folderName}
+        isProcessing={isProcessing}
+        uploadProgress={uploadProgress}
+        onAddFiles={handleTriggerAddFiles}
+        onAddFolder={handleTriggerAddFolder}
+        onChangeFolder={handleOpenFolder}
+        onRemoveFile={onRemoveFile}
+        onClearAll={onClearFiles}
+      />
     </section>
   );
 }

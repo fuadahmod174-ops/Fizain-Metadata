@@ -1452,6 +1452,214 @@ function WorkspaceApp() {
     setVideoFailedFiles([]);
   };
 
+  const appendFilesToMode = useCallback(
+    (mode: WorkspaceMode, incoming: Array<DetectedImageFile | DetectedVideoFile>, label?: string) => {
+      if (incoming.length === 0) return;
+
+      const currentList = mode === 'video' ? videoFiles : files;
+      if (currentList.length === 0) {
+        if (mode === 'video') {
+          handleVideoFilesSelected(incoming as DetectedVideoFile[], label || `Selected (${incoming.length} videos)`);
+        } else {
+          handleFilesSelected(incoming as DetectedImageFile[], label || `Selected (${incoming.length} files)`);
+        }
+        return;
+      }
+
+      const existingKeys = new Set(
+        currentList.map((item) => {
+          const name = getDetectedFileName(item);
+          const size = getDetectedFileSize(item);
+          const lm = item.file?.lastModified ?? 0;
+          return `${item.relativePath}::${name}::${size}::${lm}`;
+        })
+      );
+      const existingPaths = new Set(currentList.map((item) => item.relativePath));
+
+      const uniqueNew: Array<DetectedImageFile | DetectedVideoFile> = [];
+      for (const item of incoming) {
+        const name = getDetectedFileName(item);
+        const size = getDetectedFileSize(item);
+        const lm = item.file?.lastModified ?? 0;
+        const fullKey = `${item.relativePath}::${name}::${size}::${lm}`;
+        if (existingKeys.has(fullKey)) continue;
+
+        let finalPath = item.relativePath || name;
+        if (existingPaths.has(finalPath)) {
+          const dotIdx = finalPath.lastIndexOf('.');
+          let n = 2;
+          while (
+            existingPaths.has(
+              dotIdx > 0
+                ? `${finalPath.slice(0, dotIdx)}_${n}${finalPath.slice(dotIdx)}`
+                : `${finalPath}_${n}`
+            )
+          ) {
+            n += 1;
+          }
+          finalPath =
+            dotIdx > 0
+              ? `${finalPath.slice(0, dotIdx)}_${n}${finalPath.slice(dotIdx)}`
+              : `${finalPath}_${n}`;
+        }
+        existingPaths.add(finalPath);
+        existingKeys.add(fullKey);
+        uniqueNew.push({ ...item, relativePath: finalPath });
+      }
+
+      if (uniqueNew.length === 0) return;
+
+      let activeSess = r2SessionRef.current[mode];
+      if (!activeSess) {
+        const mergedAll = [...currentList, ...uniqueNew];
+        const nextName = mode === 'video' ? videoFolderName : folderName;
+        const enrichedAll = startImmediateR2Upload(mode, mergedAll, nextName || `Selected (${mergedAll.length} files)`);
+        if (mode === 'video') {
+          setVideoFiles(enrichedAll);
+          setVideoBatchTotalFiles(enrichedAll.length);
+        } else {
+          const prewarmToken = uploadTokenRef.current.image;
+          prewarmImagePreviewsInBrowserMemory(enrichedAll, {
+            shouldAbort: () => uploadTokenRef.current.image !== prewarmToken,
+          });
+          setFiles(enrichedAll);
+          setBatchTotalFiles(enrichedAll.length);
+        }
+        return;
+      }
+
+      const myToken = uploadTokenRef.current[mode];
+      const baseIndex = activeSess.files.length;
+      const suffix = Date.now().toString(36).slice(-4);
+      const enrichedNew: Array<DetectedImageFile & DetectedVideoFile> = [];
+      const uploadItems: Array<{ storageId: string; file: File; index: number }> = [];
+
+      uniqueNew.forEach((item, idx) => {
+        const fileName = getDetectedFileName(item);
+        const fileSize = getDetectedFileSize(item);
+        const mimeType = item.file?.type || item.mimeType || 'application/octet-stream';
+        const storageId = makeMediaStorageId(mode, baseIndex + idx, `${suffix}_${fileName}`);
+
+        enrichedNew.push({
+          ...item,
+          storageId,
+          name: fileName,
+          size: fileSize,
+          mimeType,
+          uploaded: false,
+        });
+        activeSess!.files.push({
+          index: baseIndex + idx,
+          storageId,
+          name: fileName,
+          size: fileSize,
+          mimeType,
+          relativePath: item.relativePath || fileName,
+          uploaded: false,
+        });
+        if (item.file) {
+          uploadItems.push({ storageId, file: item.file, index: baseIndex + idx });
+        }
+      });
+
+      const merged = [...currentList, ...enrichedNew];
+      if (mode === 'video') {
+        setVideoFiles(merged as DetectedVideoFile[]);
+        setVideoBatchTotalFiles(merged.length);
+        if (!videoFolderName) setVideoFolderName(label || `Selected (${merged.length} videos)`);
+      } else {
+        prewarmImagePreviewsInBrowserMemory(enrichedNew, {
+          shouldAbort: () => uploadTokenRef.current.image !== myToken,
+        });
+        setFiles(merged as DetectedImageFile[]);
+        setBatchTotalFiles(merged.length);
+        if (!folderName) setFolderName(label || `Selected (${merged.length} files)`);
+      }
+
+      persistSessionUpdate(mode, undefined, { force: true });
+
+      if (uploadItems.length > 0) {
+        setUploadProgressByMode((prev) => ({
+          ...prev,
+          [mode]: { done: 0, total: uploadItems.length },
+        }));
+
+        const syncInterval = Math.max(15, Math.ceil(uploadItems.length / 15));
+        void uploadFolderFilesToR2InBackground({
+          sessionId: activeSess.sessionId,
+          mode,
+          items: uploadItems,
+          shouldAbort: () => uploadTokenRef.current[mode] !== myToken,
+          onUploadError: (errMsg) => {
+            if (uploadTokenRef.current[mode] !== myToken) return;
+            setR2HealthError(errMsg);
+          },
+          onFileUploaded: ({ storageId, ref, doneCount, totalCount }) => {
+            if (uploadTokenRef.current[mode] !== myToken) return;
+            if (ref && doneCount === totalCount) {
+              setR2HealthError(null);
+            }
+            const sessNow = r2SessionRef.current[mode];
+            if (sessNow) {
+              const targetMeta = sessNow.files.find((m) => m.storageId === storageId);
+              if (targetMeta) {
+                targetMeta.uploaded = Boolean(ref);
+                if (ref?.key) targetMeta.r2Key = ref.key;
+              }
+            }
+            if (mode === 'video') {
+              setVideoFiles((prev) =>
+                prev.map((f) => (f.storageId === storageId ? { ...f, uploaded: Boolean(ref) } : f))
+              );
+            } else {
+              setFiles((prev) =>
+                prev.map((f) => (f.storageId === storageId ? { ...f, uploaded: Boolean(ref) } : f))
+              );
+            }
+            setUploadProgressByMode((prev) => ({
+              ...prev,
+              [mode]: doneCount >= totalCount ? null : { done: doneCount, total: totalCount },
+            }));
+            if (doneCount % syncInterval === 0 || doneCount === totalCount) {
+              persistSessionUpdate(mode, undefined, { force: doneCount === totalCount });
+            }
+          },
+        });
+      }
+    },
+    [files, videoFiles, folderName, videoFolderName, persistSessionUpdate, startImmediateR2Upload]
+  );
+
+  const handleRemoveFileFromMode = useCallback(
+    (mode: WorkspaceMode, relativePath: string) => {
+      const currentList = mode === 'video' ? videoFiles : files;
+      const removed = currentList.find((item) => item.relativePath === relativePath);
+      const nextList = currentList.filter((item) => item.relativePath !== relativePath);
+
+      if (nextList.length === 0) {
+        clearExportSessionData(mode);
+        return;
+      }
+
+      if (mode === 'video') {
+        setVideoFiles(nextList as DetectedVideoFile[]);
+        setVideoBatchTotalFiles(nextList.length);
+      } else {
+        setFiles(nextList as DetectedImageFile[]);
+        setBatchTotalFiles(nextList.length);
+      }
+
+      const activeSess = r2SessionRef.current[mode];
+      if (activeSess) {
+        activeSess.files = activeSess.files.filter((m) =>
+          removed?.storageId ? m.storageId !== removed.storageId : m.relativePath !== relativePath
+        );
+        persistSessionUpdate(mode, undefined, { force: true });
+      }
+    },
+    [files, videoFiles, clearExportSessionData, persistSessionUpdate]
+  );
+
   const handleTogglePlatform = (id: StockPlatformId) => {
     setSelectedPlatforms((prev) => {
       const next = prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id];
@@ -2977,6 +3185,8 @@ function WorkspaceApp() {
                 uploadProgress={uploadProgressByMode.image}
                 onRequireAuth={() => void handleDirectGoogleLogin()}
                 onFilesSelected={handleFilesSelected}
+                onAddFiles={(incoming, label) => appendFilesToMode('image', incoming, label)}
+                onRemoveFile={(relPath) => handleRemoveFileFromMode('image', relPath)}
                 onClearFiles={() => clearExportSessionData('image')}
                 onTogglePlatform={handleTogglePlatform}
                 onSelectAllPlatforms={handleSelectAllPlatforms}
@@ -3005,6 +3215,8 @@ function WorkspaceApp() {
                 uploadProgress={uploadProgressByMode.video}
                 onRequireAuth={() => void handleDirectGoogleLogin()}
                 onFilesSelected={handleVideoFilesSelected}
+                onAddFiles={(incoming, label) => appendFilesToMode('video', incoming, label)}
+                onRemoveFile={(relPath) => handleRemoveFileFromMode('video', relPath)}
                 onClearFiles={() => clearExportSessionData('video')}
                 onTogglePlatform={handleToggleVideoPlatform}
                 onSelectAllPlatforms={handleSelectAllVideoPlatforms}
