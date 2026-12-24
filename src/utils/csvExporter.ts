@@ -1359,6 +1359,56 @@ interface MediaExportTask {
   mediaFilename: string;
 }
 
+const FORMAT_NAME_TOKENS = new Set([
+  'jpeg',
+  'jpg',
+  'png',
+  'webp',
+  'gif',
+  'bmp',
+  'eps',
+  'ai',
+  'svg',
+  'pdf',
+  'psd',
+  'psb',
+  'tif',
+  'tiff',
+  'zip',
+  'mp4',
+  'mov',
+  'webm',
+  'm4v',
+  'avi',
+  'mkv',
+  'original',
+]);
+
+function buildCleanCsvFilename(
+  safeBase: string,
+  suffix: string,
+  fmt: TargetFormat,
+  mediaMode: 'image' | 'video',
+  isOriginalNames = false
+): string {
+  const formatToken =
+    fmt === 'original' ? (mediaMode === 'image' ? 'jpeg' : 'original') : fmt.toLowerCase();
+
+  // Strip redundant format tokens from folder prefix so names never duplicate (e.g. jpeg_adobe_stock_jpeg.csv)
+  const rawBaseParts = safeBase
+    .toLowerCase()
+    .split(/[_-]+/)
+    .filter(Boolean);
+  const filteredBaseParts = rawBaseParts.filter(
+    (part) => part !== formatToken && !FORMAT_NAME_TOKENS.has(part)
+  );
+  const basePrefix = filteredBaseParts.length > 0 ? filteredBaseParts.join('_') : '';
+
+  const parts = [basePrefix, suffix.toLowerCase(), formatToken];
+  if (isOriginalNames) parts.push('original_names');
+  return `${parts.filter(Boolean).join('_')}.csv`;
+}
+
 function buildUniqueMediaTasks(
   items: ExtractedMetadataItem[],
   uniqueFormats: TargetFormat[],
@@ -1377,10 +1427,10 @@ function buildUniqueMediaTasks(
   const mediaTasks: MediaExportTask[] = [];
   const writtenItemMediaPairs = new Set<string>();
   const writtenMediaNames = new Set<string>();
+  const writtenCsvKeys = new Set<string>();
+  const uniquePlatformIds = Array.from(new Set(platformIds));
 
   for (const fmt of uniqueFormats) {
-    const formatTag =
-      fmt === 'original' ? (mediaMode === 'image' ? '_jpeg' : '_original') : `_${fmt}`;
     const precomputed = precomputeCsvRows(
       items,
       fmt,
@@ -1392,23 +1442,31 @@ function buildUniqueMediaTasks(
       (r) => r.fname.toLowerCase() !== r.originalFname.toLowerCase()
     );
 
-    for (const pid of platformIds) {
+    for (const pid of uniquePlatformIds) {
       const info = platformCatalog.find((p) => p.id === pid);
       const suffix = info?.fileSuffix ?? pid;
-      const filename = `${safeBase}_${suffix}${formatTag}.csv`;
-      const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, false);
-      csvFiles.push({ filename, content });
+      const filename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, false);
+      const csvKey = `::${filename.toLowerCase()}`;
+      if (!writtenCsvKeys.has(csvKey)) {
+        writtenCsvKeys.add(csvKey);
+        const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, false);
+        csvFiles.push({ filename, content });
+      }
 
       // When EXIF embedding renames files, also provide matching CSVs with the original
       // uploaded filenames so direct uploads without EXIF files are accepted immediately.
       if (includeOriginalFilenameCsvs && hasAnyStoredMedia && hasRenamedRows) {
-        const origFilename = `${safeBase}_${suffix}${formatTag}_original_names.csv`;
-        const origContent = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, true);
-        csvFiles.push({
-          filename: origFilename,
-          content: origContent,
-          subfolder: 'original_filenames_csv',
-        });
+        const origFilename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, true);
+        const origKey = `original_filenames_csv::${origFilename.toLowerCase()}`;
+        if (!writtenCsvKeys.has(origKey)) {
+          writtenCsvKeys.add(origKey);
+          const origContent = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, true);
+          csvFiles.push({
+            filename: origFilename,
+            content: origContent,
+            subfolder: 'original_filenames_csv',
+          });
+        }
       }
     }
 
@@ -1512,11 +1570,9 @@ export async function downloadSelectedPlatformCsvs(
   if (!hasAnyStoredMedia && uniqueFormats.length === 1 && platformIds.length === 1) {
     const fmt = uniqueFormats[0];
     const pid = platformIds[0];
-    const formatTag =
-      fmt === 'original' ? (mediaMode === 'image' ? '_jpeg' : '_original') : `_${fmt}`;
     const info = platformCatalog.find((p) => p.id === pid);
     const suffix = info?.fileSuffix ?? pid;
-    const filename = `${safeBase}_${suffix}${formatTag}.csv`;
+    const filename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, false);
     const precomputed = precomputeCsvRows(items, fmt, mediaMode, false, useOriginalFilenames);
     const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, false);
     const csvBlob = new Blob([content], { type: 'text/csv;charset=utf-8;' });

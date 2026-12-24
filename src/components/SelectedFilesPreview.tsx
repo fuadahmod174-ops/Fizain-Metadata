@@ -7,6 +7,7 @@ import {
   Grid2x2,
   List,
   Loader2,
+  Play,
   Plus,
   Trash2,
   X,
@@ -19,6 +20,16 @@ import {
   isBrowserPreviewableImage,
   type DetectedImageFile,
 } from '../utils/imageProcessor';
+import {
+  getActiveR2SessionForMode,
+  getMediaFileFromStorage,
+  getR2ObjectRef,
+} from '../utils/mediaStorage';
+import { downloadFileFromR2TempSession } from '../utils/r2TempStorage';
+import {
+  getPersistedThumbsBatch,
+  savePersistedThumb,
+} from '../utils/previewThumbStore';
 import type { PreviewSourceKind } from '../utils/universalFileDecoder';
 
 export interface ExtractedThumbEntry {
@@ -54,6 +65,78 @@ function getExt(name: string): string {
   return (name.split('.').pop() || '').toLowerCase();
 }
 
+async function resolvePlayableOrDecodableFile(
+  item: DetectedImageFile,
+  mode: 'image' | 'video'
+): Promise<File | null> {
+  if (item.file && item.file.size > 0) return item.file;
+
+  if (item.storageId) {
+    const fromStorage = await getMediaFileFromStorage(item.storageId);
+    if (fromStorage) return fromStorage;
+  }
+
+  if (item.r2Key) {
+    const existingRef = item.storageId ? getR2ObjectRef(item.storageId) : undefined;
+    const ref = existingRef ?? {
+      sessionId: getActiveR2SessionForMode(mode) || '',
+      key: item.r2Key,
+      filename: getDetectedFileName(item),
+      mimeType: item.mimeType || (mode === 'video' ? 'video/mp4' : 'application/octet-stream'),
+    };
+    try {
+      const downloaded = await downloadFileFromR2TempSession(ref);
+      if (downloaded) return downloaded;
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+function createCompactNativeThumbDataUrl(file: File): Promise<string | null> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width || 0;
+        const h = img.naturalHeight || img.height || 0;
+        if (!w || !h) {
+          resolve(null);
+          return;
+        }
+        const scale = Math.min(260 / w, 260 / h, 1);
+        const cw = Math.max(24, Math.round(w * scale));
+        const ch = Math.max(24, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, cw, ch);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+        canvas.width = 0;
+        canvas.height = 0;
+        resolve(dataUrl);
+      } catch {
+        resolve(null);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}
+
 function extractQuickVideoThumb(file: File): Promise<string | null> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
@@ -82,7 +165,7 @@ function extractQuickVideoThumb(file: File): Promise<string | null> {
         finish(null);
         return;
       }
-      const scale = Math.min(320 / vw, 240 / vh, 1);
+      const scale = Math.min(360 / vw, 270 / vh, 1);
       const cw = Math.max(48, Math.round(vw * scale));
       const ch = Math.max(48, Math.round(vh * scale));
       const canvas = document.createElement('canvas');
@@ -95,7 +178,7 @@ function extractQuickVideoThumb(file: File): Promise<string | null> {
           return;
         }
         ctx.drawImage(video, 0, 0, cw, ch);
-        finish(canvas.toDataURL('image/jpeg', 0.7));
+        finish(canvas.toDataURL('image/jpeg', 0.74));
       } catch {
         finish(null);
       } finally {
@@ -132,11 +215,18 @@ function extractQuickVideoThumb(file: File): Promise<string | null> {
   });
 }
 
+function makeItemWorkKey(item: DetectedImageFile): string {
+  const name = getDetectedFileName(item);
+  const size = item.file?.size ?? getDetectedFileSize(item);
+  const lm = item.file?.lastModified ?? 0;
+  return `${item.relativePath}::${item.storageId || ''}::${name}::${size}::${lm}`;
+}
+
 /**
- * Shared hook that immediately creates native object URLs and asynchronously decodes
- * real EPS/AI/PSD/PDF/TIFF/RAW/HEIC/ZIP artwork previews (or video frame thumbnails)
- * straight into the bounded browser-memory cache so both small row icons and the
- * Preview UI modal show previews instantaneously with zero duplicate decoding.
+ * Shared hook that:
+ * 1) Hydrates saved thumbnails immediately from IndexedDB so refreshing the page NEVER removes previews.
+ * 2) Creates instant native object URLs (and persists compact thumbnails to IndexedDB for reload).
+ * 3) Decodes EPS/AI/PSD/PDF/TIFF/RAW/HEIC/ZIP artwork previews & video frames from local File OR temporary R2 fallback.
  */
 export function useInstantFilePreviews(
   files: DetectedImageFile[],
@@ -147,6 +237,7 @@ export function useInstantFilePreviews(
   const [decodingPendingCount, setDecodingPendingCount] = useState(0);
   const finishedKeysRef = useRef<Set<string>>(new Set());
   const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const persistedNativeKeysRef = useRef<Set<string>>(new Set());
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -180,109 +271,199 @@ export function useInstantFilePreviews(
     if (files.length === 0) {
       finishedKeysRef.current.clear();
       inFlightKeysRef.current.clear();
+      persistedNativeKeysRef.current.clear();
       setExtractedThumbs({});
       setDecodingPendingCount(0);
     }
   }, [files.length]);
 
   useEffect(() => {
-    const toHydrateSync: Record<string, ExtractedThumbEntry> = {};
-    const toDecode: DetectedImageFile[] = [];
+    if (visibleSlice.length === 0) return;
+    let cancelled = false;
 
-    for (const item of visibleSlice) {
-      if (!item.file || item.file.size <= 0) continue;
-      const name = getDetectedFileName(item);
-      if (mode === 'image' && isBrowserPreviewableImage(name)) continue;
+    const runPipeline = async () => {
+      // Step 1: Hydrate persisted thumbnails from IndexedDB first (keeps all previews across refresh!)
+      const idbHits = await getPersistedThumbsBatch(visibleSlice, mode);
+      if (cancelled || !isMountedRef.current) return;
 
-      const cacheKey = `${item.relativePath}::${item.file.size}::${item.file.lastModified}`;
-      if (finishedKeysRef.current.has(cacheKey) || inFlightKeysRef.current.has(cacheKey)) {
-        continue;
-      }
+      const toHydrate: Record<string, ExtractedThumbEntry> = {};
+      const toDecode: DetectedImageFile[] = [];
+      const toPersistNative: DetectedImageFile[] = [];
 
-      if (mode === 'image') {
-        const cached = getCachedPreview(item.file);
-        if (cached?.base64) {
-          finishedKeysRef.current.add(cacheKey);
-          toHydrateSync[item.relativePath] = {
-            url: `data:${cached.mimeType};base64,${cached.base64}`,
-            source: cached.previewSource,
-            isRealPreview: Boolean(cached.previewSource),
+      for (const item of visibleSlice) {
+        const name = getDetectedFileName(item);
+        const workKey = makeItemWorkKey(item);
+        const idbEntry = idbHits[item.relativePath];
+
+        if (idbEntry?.url) {
+          toHydrate[item.relativePath] = {
+            url: idbEntry.url,
+            source: idbEntry.source as PreviewSourceKind | 'video-frame' | undefined,
+            isRealPreview: idbEntry.isRealPreview,
           };
+          finishedKeysRef.current.add(workKey);
+          persistedNativeKeysRef.current.add(workKey);
           continue;
+        }
+
+        // If native image still has local File, persist compact JPEG thumb to IndexedDB for future refresh
+        if (mode === 'image' && isBrowserPreviewableImage(name) && item.file) {
+          if (!persistedNativeKeysRef.current.has(workKey)) {
+            persistedNativeKeysRef.current.add(workKey);
+            toPersistNative.push(item);
+          }
+          continue;
+        }
+
+        if (finishedKeysRef.current.has(workKey) || inFlightKeysRef.current.has(workKey)) {
+          continue;
+        }
+
+        // Fast sync hit in RAM preview cache (images only)
+        if (mode === 'image' && item.file) {
+          const cached = getCachedPreview(item.file);
+          if (cached?.base64) {
+            const entry: ExtractedThumbEntry = {
+              url: `data:${cached.mimeType};base64,${cached.base64}`,
+              source: cached.previewSource,
+              isRealPreview: Boolean(cached.previewSource),
+            };
+            toHydrate[item.relativePath] = entry;
+            finishedKeysRef.current.add(workKey);
+            void savePersistedThumb(item, mode, entry);
+            continue;
+          }
+        }
+
+        // Only decode if we have a local File OR a temporary R2 reference to recover it from
+        if (item.file || item.storageId || item.r2Key) {
+          toDecode.push(item);
         }
       }
 
-      toDecode.push(item);
-    }
-
-    if (Object.keys(toHydrateSync).length > 0) {
-      setExtractedThumbs((prev) => ({ ...prev, ...toHydrateSync }));
-    }
-
-    if (toDecode.length === 0) return;
-
-    for (const item of toDecode) {
-      if (item.file) {
-        inFlightKeysRef.current.add(
-          `${item.relativePath}::${item.file.size}::${item.file.lastModified}`
-        );
+      if (Object.keys(toHydrate).length > 0 && isMountedRef.current) {
+        setExtractedThumbs((prev) => ({ ...prev, ...toHydrate }));
       }
-    }
-    setDecodingPendingCount(inFlightKeysRef.current.size);
 
-    let cursor = 0;
-    const workerCount = Math.min(mode === 'image' ? 4 : 2, toDecode.length);
-
-    const runWorker = async () => {
-      while (isMountedRef.current) {
-        const idx = cursor++;
-        if (idx >= toDecode.length) break;
-        const item = toDecode[idx];
-        const file = item.file;
-        if (!file) continue;
-        const cacheKey = `${item.relativePath}::${file.size}::${file.lastModified}`;
-
-        try {
-          if (mode === 'image') {
-            const decoded = await compressImageForAI(file);
-            if (isMountedRef.current && decoded?.base64) {
-              setExtractedThumbs((prev) => ({
-                ...prev,
-                [item.relativePath]: {
-                  url: `data:${decoded.mimeType};base64,${decoded.base64}`,
-                  source: decoded.previewSource,
-                  isRealPreview: Boolean(decoded.previewSource),
-                },
-              }));
+      // Persist compact native thumbnails quietly in the background (survives refresh!)
+      if (toPersistNative.length > 0) {
+        void (async () => {
+          let pCursor = 0;
+          const persistWorker = async () => {
+            while (!cancelled && isMountedRef.current) {
+              const idx = pCursor++;
+              if (idx >= toPersistNative.length) break;
+              const item = toPersistNative[idx];
+              if (!item.file) continue;
+              const dataUrl = await createCompactNativeThumbDataUrl(item.file);
+              if (dataUrl) {
+                void savePersistedThumb(item, 'image', {
+                  url: dataUrl,
+                  source: 'native',
+                  isRealPreview: true,
+                });
+              }
             }
-          } else {
-            const thumbDataUrl = await extractQuickVideoThumb(file);
-            if (isMountedRef.current && thumbDataUrl) {
-              setExtractedThumbs((prev) => ({
-                ...prev,
-                [item.relativePath]: {
+          };
+          await Promise.all([persistWorker(), persistWorker()]);
+        })();
+      }
+
+      if (toDecode.length === 0) return;
+
+      for (const item of toDecode) {
+        inFlightKeysRef.current.add(makeItemWorkKey(item));
+      }
+      if (isMountedRef.current) {
+        setDecodingPendingCount(inFlightKeysRef.current.size);
+      }
+
+      let cursor = 0;
+      const workerCount = Math.min(mode === 'image' ? 3 : 2, toDecode.length);
+
+      const runWorker = async () => {
+        while (isMountedRef.current) {
+          const idx = cursor++;
+          if (idx >= toDecode.length) break;
+          const item = toDecode[idx];
+          const workKey = makeItemWorkKey(item);
+
+          try {
+            const file = await resolvePlayableOrDecodableFile(item, mode);
+            if (!file) continue;
+
+            if (mode === 'image') {
+              if (isBrowserPreviewableImage(getDetectedFileName(item))) {
+                const dataUrl = await createCompactNativeThumbDataUrl(file);
+                if (dataUrl) {
+                  const entry: ExtractedThumbEntry = {
+                    url: dataUrl,
+                    source: 'native',
+                    isRealPreview: true,
+                  };
+                  void savePersistedThumb(item, 'image', entry);
+                  if (isMountedRef.current) {
+                    setExtractedThumbs((prev) => ({
+                      ...prev,
+                      [item.relativePath]: entry,
+                    }));
+                  }
+                }
+              } else {
+                const decoded = await compressImageForAI(file);
+                if (decoded?.base64) {
+                  const entry: ExtractedThumbEntry = {
+                    url: `data:${decoded.mimeType};base64,${decoded.base64}`,
+                    source: decoded.previewSource,
+                    isRealPreview: Boolean(decoded.previewSource),
+                  };
+                  void savePersistedThumb(item, 'image', entry);
+                  if (isMountedRef.current) {
+                    setExtractedThumbs((prev) => ({
+                      ...prev,
+                      [item.relativePath]: entry,
+                    }));
+                  }
+                }
+              }
+            } else {
+              const thumbDataUrl = await extractQuickVideoThumb(file);
+              if (thumbDataUrl) {
+                const entry: ExtractedThumbEntry = {
                   url: thumbDataUrl,
                   source: 'video-frame',
                   isRealPreview: true,
-                },
-              }));
+                };
+                void savePersistedThumb(item, 'video', entry);
+                if (isMountedRef.current) {
+                  setExtractedThumbs((prev) => ({
+                    ...prev,
+                    [item.relativePath]: entry,
+                  }));
+                }
+              }
+            }
+          } catch {
+            // keep clean format badge fallback
+          } finally {
+            inFlightKeysRef.current.delete(workKey);
+            finishedKeysRef.current.add(workKey);
+            if (isMountedRef.current) {
+              setDecodingPendingCount(inFlightKeysRef.current.size);
             }
           }
-        } catch {
-          // keep clean format badge fallback
-        } finally {
-          inFlightKeysRef.current.delete(cacheKey);
-          finishedKeysRef.current.add(cacheKey);
-          if (isMountedRef.current) {
-            setDecodingPendingCount(inFlightKeysRef.current.size);
-          }
         }
+      };
+
+      for (let i = 0; i < workerCount; i++) {
+        void runWorker();
       }
     };
 
-    for (let i = 0; i < workerCount; i++) {
-      void runWorker();
-    }
+    void runPipeline();
+    return () => {
+      cancelled = true;
+    };
   }, [visibleSlice, mode]);
 
   const getThumbInfo = (item: DetectedImageFile): ExtractedThumbEntry | null => {
@@ -336,6 +517,12 @@ export function SelectedFilesPreviewModal({
   const [previewLimit, setPreviewLimit] = useState(180);
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
 
+  // Playable video state inside focused Preview viewer
+  const [playableVideoUrl, setPlayableVideoUrl] = useState<string | null>(null);
+  const [videoOriginLabel, setVideoOriginLabel] = useState<string>('');
+  const [isLoadingVideo, setIsLoadingVideo] = useState(false);
+  const [videoPlayError, setVideoPlayError] = useState<string | null>(null);
+
   useEffect(() => {
     if (open) {
       setFocusedPath(initialFocusPath || null);
@@ -356,6 +543,73 @@ export function SelectedFilesPreviewModal({
     () => (focusedPath ? files.findIndex((f) => f.relativePath === focusedPath) : -1),
     [files, focusedPath]
   );
+  const focusedItem = focusedIndex >= 0 ? files[focusedIndex] : null;
+
+  // Load playable video stream from local File OR temporary R2 storage when user opens a video in Preview
+  useEffect(() => {
+    let active = true;
+    let createdObjectUrl: string | null = null;
+
+    setPlayableVideoUrl(null);
+    setVideoPlayError(null);
+    setVideoOriginLabel('');
+
+    if (!open || mode !== 'video' || !focusedItem) {
+      setIsLoadingVideo(false);
+      return;
+    }
+
+    const loadVideoSource = async () => {
+      // Immediate local playback when File is still in memory
+      if (focusedItem.file && focusedItem.file.size > 0) {
+        createdObjectUrl = URL.createObjectURL(focusedItem.file);
+        if (active) {
+          setPlayableVideoUrl(createdObjectUrl);
+          setVideoOriginLabel(focusedItem.uploaded ? 'Saved in R2 · Playable' : 'Local preview · Saving to R2');
+          setIsLoadingVideo(false);
+        }
+        return;
+      }
+
+      // Otherwise load video from temporary Cloudflare R2 session after refresh
+      if (!focusedItem.storageId && !focusedItem.r2Key) {
+        if (active) {
+          setVideoPlayError('Video file is not available in temporary R2 storage.');
+          setIsLoadingVideo(false);
+        }
+        return;
+      }
+
+      setIsLoadingVideo(true);
+      try {
+        const fetched = await resolvePlayableOrDecodableFile(focusedItem, 'video');
+        if (!active) return;
+        if (!fetched) {
+          setVideoPlayError('Unable to load video from temporary R2 storage.');
+          setIsLoadingVideo(false);
+          return;
+        }
+        createdObjectUrl = URL.createObjectURL(fetched);
+        setPlayableVideoUrl(createdObjectUrl);
+        setVideoOriginLabel('Loaded from Temporary R2');
+      } catch {
+        if (active) {
+          setVideoPlayError('Unable to load video from temporary R2 storage.');
+        }
+      } finally {
+        if (active) setIsLoadingVideo(false);
+      }
+    };
+
+    void loadVideoSource();
+
+    return () => {
+      active = false;
+      if (createdObjectUrl) {
+        URL.revokeObjectURL(createdObjectUrl);
+      }
+    };
+  }, [open, mode, focusedItem]);
 
   useEffect(() => {
     if (!open) return;
@@ -379,7 +633,6 @@ export function SelectedFilesPreviewModal({
   const totalBytes = files.reduce((sum, item) => sum + getDetectedFileSize(item), 0);
   const isUploadingNow = Boolean(uploadProgress && uploadProgress.done < uploadProgress.total);
 
-  const focusedItem = focusedIndex >= 0 ? files[focusedIndex] : null;
   const focusedThumb = focusedItem ? getThumbInfo(focusedItem) : null;
   const focusedName = focusedItem ? getDetectedFileName(focusedItem) : '';
   const focusedExt = (getExt(focusedName) || 'FILE').toUpperCase().slice(0, 6);
@@ -424,9 +677,15 @@ export function SelectedFilesPreviewModal({
             <p className="text-[11px] text-zinc-400 font-mono mt-0.5 truncate">
               {focusedItem
                 ? `${focusedExt} · ${formatBytes(getDetectedFileSize(focusedItem))}${
-                    focusedThumb?.source
-                      ? ` · ${SOURCE_LABELS[focusedThumb.source] || focusedThumb.source}`
-                      : ' · No embedded preview'
+                    mode === 'video'
+                      ? videoOriginLabel
+                        ? ` · ${videoOriginLabel}`
+                        : isLoadingVideo
+                          ? ' · Loading from R2...'
+                          : ''
+                      : focusedThumb?.source
+                        ? ` · ${SOURCE_LABELS[focusedThumb.source] || focusedThumb.source}`
+                        : ' · No embedded preview'
                   }`
                 : `${files.length} ${files.length === 1 ? 'file' : 'files'} · ${formatBytes(totalBytes)}${
                     decodingPendingCount > 0 ? ` · Loading ${decodingPendingCount} preview(s)...` : ''
@@ -520,10 +779,59 @@ export function SelectedFilesPreviewModal({
           </div>
         </div>
 
-        {/* Body: either Full Focus Viewer OR Grid/List Gallery */}
+        {/* Body: either Full Focus Viewer (playable video or zoomed artwork) OR Grid/List Gallery */}
         {focusedItem ? (
-          <div className="relative flex-1 min-h-[300px] flex items-center justify-center p-4 bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:14px_14px] bg-zinc-950 overflow-hidden">
-            {focusedThumb?.url ? (
+          <div className="relative flex-1 min-h-[320px] flex flex-col items-center justify-center p-4 bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:14px_14px] bg-zinc-950 overflow-hidden">
+            {mode === 'video' ? (
+              isLoadingVideo ? (
+                <div className="flex flex-col items-center gap-3 text-zinc-300">
+                  {focusedThumb?.url && (
+                    <img
+                      src={focusedThumb.url}
+                      alt={focusedName}
+                      className="max-h-[40vh] max-w-full rounded-lg opacity-50 object-contain"
+                    />
+                  )}
+                  <div className="flex items-center gap-2 text-xs font-mono">
+                    <Loader2 className="w-4 h-4 text-red-400 animate-spin" />
+                    <span>Loading playable video from temporary R2...</span>
+                  </div>
+                </div>
+              ) : playableVideoUrl && !videoPlayError ? (
+                <video
+                  key={playableVideoUrl}
+                  src={playableVideoUrl}
+                  poster={focusedThumb?.url}
+                  controls
+                  autoPlay
+                  playsInline
+                  preload="metadata"
+                  onError={() =>
+                    setVideoPlayError(
+                      'This video codec cannot be played directly in the browser, but frame extraction & CSV generation still work.'
+                    )
+                  }
+                  className="max-h-[68vh] max-w-full rounded-xl bg-black border border-white/10 shadow-2xl"
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-3 text-center max-w-md">
+                  {focusedThumb?.url ? (
+                    <img
+                      src={focusedThumb.url}
+                      alt={focusedName}
+                      className="max-h-[48vh] max-w-full object-contain rounded-lg border border-white/10"
+                    />
+                  ) : (
+                    <span className="px-4 py-2 rounded-xl border border-red-500/35 bg-red-950/40 text-red-300 font-mono text-sm font-bold">
+                      {focusedExt}
+                    </span>
+                  )}
+                  <p className="text-xs text-zinc-400">
+                    {videoPlayError || 'Video preview unavailable.'}
+                  </p>
+                </div>
+              )
+            ) : focusedThumb?.url ? (
               <img
                 src={focusedThumb.url}
                 alt={focusedName}
@@ -566,7 +874,8 @@ export function SelectedFilesPreviewModal({
                   const ext = (getExt(name) || 'FILE').toUpperCase().slice(0, 5);
                   const thumb = getThumbInfo(item);
                   const isNative = mode === 'image' && isBrowserPreviewableImage(name);
-                  const isWaiting = !thumb && !isNative && Boolean(item.file) && decodingPendingCount > 0;
+                  const isWaiting =
+                    !thumb && !isNative && Boolean(item.file || item.storageId || item.r2Key) && decodingPendingCount > 0;
                   const isSaved = Boolean(item.uploaded || (uploadProgress && idx < uploadProgress.done));
 
                   return (
@@ -589,6 +898,7 @@ export function SelectedFilesPreviewModal({
                       <button
                         type="button"
                         onClick={() => setFocusedPath(item.relativePath)}
+                        title={mode === 'video' ? 'Click to play video preview' : 'Click to zoom preview'}
                         className="relative aspect-[4/3] w-full flex items-center justify-center overflow-hidden cursor-pointer bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:10px_10px] bg-zinc-950"
                       >
                         {thumb?.url ? (
@@ -597,9 +907,11 @@ export function SelectedFilesPreviewModal({
                             alt={name}
                             loading="lazy"
                             className={
-                              thumb.isRealPreview
-                                ? 'w-full h-full object-contain p-0.5'
-                                : 'w-full h-full object-cover opacity-90'
+                              mode === 'video'
+                                ? 'w-full h-full object-cover'
+                                : thumb.isRealPreview
+                                  ? 'w-full h-full object-contain p-0.5'
+                                  : 'w-full h-full object-cover opacity-90'
                             }
                           />
                         ) : isWaiting ? (
@@ -610,13 +922,21 @@ export function SelectedFilesPreviewModal({
                           </span>
                         )}
 
+                        {mode === 'video' && (
+                          <span className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                            <span className="w-9 h-9 rounded-full bg-black/65 border border-white/30 group-hover:bg-red-600 group-hover:border-red-300 flex items-center justify-center transition-colors shadow-lg">
+                              <Play className="w-4 h-4 text-white fill-current ml-0.5" />
+                            </span>
+                          </span>
+                        )}
+
                         <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/80 border border-white/10 text-[9px] font-mono font-bold text-zinc-200 uppercase">
                           {ext}
                         </span>
 
                         {isSaved && (
                           <span
-                            title="Saved to cloud"
+                            title="Saved to temporary R2"
                             className="absolute top-1.5 left-1.5 w-5 h-5 rounded-full bg-emerald-950/90 border border-emerald-500/50 flex items-center justify-center"
                           >
                             <CheckCircle2 className="w-3 h-3 text-emerald-400" />
@@ -643,7 +963,8 @@ export function SelectedFilesPreviewModal({
                   const ext = (getExt(name) || 'FILE').toUpperCase().slice(0, 5);
                   const thumb = getThumbInfo(item);
                   const isNative = mode === 'image' && isBrowserPreviewableImage(name);
-                  const isWaiting = !thumb && !isNative && Boolean(item.file) && decodingPendingCount > 0;
+                  const isWaiting =
+                    !thumb && !isNative && Boolean(item.file || item.storageId || item.r2Key) && decodingPendingCount > 0;
                   const isSaved = Boolean(item.uploaded || (uploadProgress && idx < uploadProgress.done));
 
                   return (
@@ -656,26 +977,36 @@ export function SelectedFilesPreviewModal({
                         onClick={() => setFocusedPath(item.relativePath)}
                         className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
                       >
-                        {thumb?.url ? (
-                          <img
-                            src={thumb.url}
-                            alt={name}
-                            loading="lazy"
-                            className="w-9 h-9 rounded-md object-contain border border-white/10 shrink-0 bg-zinc-950"
-                          />
-                        ) : isWaiting ? (
-                          <span className="w-9 h-9 rounded-md border border-red-500/25 bg-zinc-950 flex items-center justify-center shrink-0">
-                            <Loader2 className="w-4 h-4 text-red-400 animate-spin" />
-                          </span>
-                        ) : (
-                          <span className="w-9 h-9 rounded-md border border-red-500/25 bg-red-950/30 text-red-300 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
-                            {ext}
-                          </span>
-                        )}
+                        <span className="relative w-9 h-9 shrink-0">
+                          {thumb?.url ? (
+                            <img
+                              src={thumb.url}
+                              alt={name}
+                              loading="lazy"
+                              className={`w-9 h-9 rounded-md border border-white/10 bg-zinc-950 ${
+                                mode === 'video' ? 'object-cover' : 'object-contain'
+                              }`}
+                            />
+                          ) : isWaiting ? (
+                            <span className="w-9 h-9 rounded-md border border-red-500/25 bg-zinc-950 flex items-center justify-center">
+                              <Loader2 className="w-4 h-4 text-red-400 animate-spin" />
+                            </span>
+                          ) : (
+                            <span className="w-9 h-9 rounded-md border border-red-500/25 bg-red-950/30 text-red-300 font-mono text-[10px] font-bold flex items-center justify-center">
+                              {ext}
+                            </span>
+                          )}
+                          {mode === 'video' && (
+                            <span className="absolute inset-0 flex items-center justify-center">
+                              <Play className="w-3.5 h-3.5 text-white fill-current drop-shadow" />
+                            </span>
+                          )}
+                        </span>
                         <div className="min-w-0">
                           <p className="font-mono text-xs text-zinc-100 truncate">{name}</p>
                           <p className="font-mono text-[10px] text-zinc-500 truncate">
                             {ext} · {formatBytes(getDetectedFileSize(item))}
+                            {mode === 'video' ? ' · Click to play' : ''}
                           </p>
                         </div>
                       </button>
@@ -723,7 +1054,9 @@ export function SelectedFilesPreviewModal({
         {/* Footer */}
         <div className="px-4 py-2.5 border-t border-white/8 bg-[#0b0c10] flex items-center justify-between gap-2">
           <span className="text-[11px] font-mono text-zinc-500">
-            Click any artwork to zoom · Remove unwanted files anytime
+            {mode === 'video'
+              ? 'Click any video to play (loads from local memory or temporary R2) · Previews survive refresh'
+              : 'Click any artwork to zoom · Previews are saved across page refreshes'}
           </span>
           <button
             type="button"

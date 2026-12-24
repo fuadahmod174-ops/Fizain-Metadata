@@ -95,6 +95,10 @@ import {
   prewarmImagePreviewsInBrowserMemory,
   type DetectedImageFile,
 } from './utils/imageProcessor';
+import {
+  clearPersistedThumbsForMode,
+  deletePersistedThumb,
+} from './utils/previewThumbStore';
 import type { DetectedVideoFile } from './utils/videoProcessor';
 import {
   runHighSpeedBatch,
@@ -1015,6 +1019,7 @@ function WorkspaceApp() {
       resetModeWorkspaceUI(mode);
       void deleteR2PersistedSession(mode, existingSession?.sessionId, existingSession?.rawSessionId);
       void clearModeMediaFromStorage(mode);
+      void clearPersistedThumbsForMode(mode);
       if (mode === 'image') {
         clearImagePreviewCache();
       }
@@ -1635,6 +1640,10 @@ function WorkspaceApp() {
       const currentList = mode === 'video' ? videoFiles : files;
       const removed = currentList.find((item) => item.relativePath === relativePath);
       const nextList = currentList.filter((item) => item.relativePath !== relativePath);
+
+      if (removed) {
+        void deletePersistedThumb(removed, mode);
+      }
 
       if (nextList.length === 0) {
         clearExportSessionData(mode);

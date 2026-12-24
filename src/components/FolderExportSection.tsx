@@ -350,7 +350,11 @@ export function FolderExportSection({
                   const size = formatBytes(getDetectedFileSize(item));
                   const thumb = getThumbInfo(item);
                   const isNative = isBrowserPreviewableImage(name);
-                  const isDecodingIcon = !thumb && !isNative && Boolean(item.file) && decodingPendingCount > 0;
+                  const isDecodingIcon =
+                    !thumb &&
+                    !isNative &&
+                    Boolean(item.file || item.storageId || item.r2Key) &&
+                    decodingPendingCount > 0;
                   const isSaved = Boolean(item.uploaded || (uploadProgress && idx < uploadProgress.done));
                   const isSaving = Boolean(
                     uploadProgress &&

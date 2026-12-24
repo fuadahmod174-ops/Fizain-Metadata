@@ -357,7 +357,10 @@ export function VideoExportSection({
                   const ext = (name.split('.').pop() || 'VID').toUpperCase().slice(0, 5);
                   const size = formatBytes(getDetectedFileSize(item));
                   const thumb = getThumbInfo(item);
-                  const isDecodingIcon = !thumb && Boolean(item.file) && decodingPendingCount > 0;
+                  const isDecodingIcon =
+                    !thumb &&
+                    Boolean(item.file || item.storageId || item.r2Key) &&
+                    decodingPendingCount > 0;
                   const isSaved = Boolean(item.uploaded || (uploadProgress && idx < uploadProgress.done));
                   const isSaving = Boolean(
                     uploadProgress &&
