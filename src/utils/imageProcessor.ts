@@ -103,16 +103,19 @@ export function getDetectedFileSize(item: DetectedImageFile): number {
   return item.file?.size ?? item.size ?? 0;
 }
 
-export function isSupportedImageFile(file: File): boolean {
+export function isCsvFile(file: File): boolean {
+  const lower = (file.name || '').toLowerCase();
+  return lower.endsWith('.csv') || file.type === 'text/csv';
+}
+
+export function isIgnoredSystemFile(file: File): boolean {
   const name = file.name || '';
   const lower = name.toLowerCase();
-  if (
-    !name ||
-    IGNORED_SYSTEM_FILES.has(lower) ||
-    name.startsWith('._') ||
-    lower.endsWith('.csv') ||
-    file.type === 'text/csv'
-  ) {
+  return !name || IGNORED_SYSTEM_FILES.has(lower) || name.startsWith('._');
+}
+
+export function isSupportedImageFile(file: File): boolean {
+  if (isIgnoredSystemFile(file) || isCsvFile(file)) {
     return false;
   }
   return true;
@@ -120,59 +123,127 @@ export function isSupportedImageFile(file: File): boolean {
 
 export function getRelativePath(file: File): string {
   const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
-  return rel && rel.length > 0 ? rel : file.name;
+  const raw = rel && rel.length > 0 ? rel : file.name;
+  return raw.replace(/\\/g, '/');
 }
 
 export function extractFolderName(items: DetectedImageFile[]): string {
   for (const item of items) {
-    if (item.relativePath.includes('/')) {
-      return item.relativePath.split('/')[0];
+    const normalized = item.relativePath.replace(/\\/g, '/');
+    if (normalized.includes('/')) {
+      return normalized.split('/')[0];
     }
   }
   return `Batch (${items.length} files)`;
 }
 
 export function isDirectSelectedFolderFile(relativePath: string): boolean {
-  const parts = relativePath.split('/').filter(Boolean);
+  const parts = relativePath.replace(/\\/g, '/').split('/').filter(Boolean);
   return parts.length <= 2;
 }
 
-export function normalizeSelectedFiles(rawFiles: File[]): DetectedImageFile[] {
-  return rawFiles
-    .filter((file) => isSupportedImageFile(file) && isDirectSelectedFolderFile(getRelativePath(file)))
-    .map((file) => ({
-      file,
-      relativePath: getRelativePath(file),
-    }))
-    .sort((a, b) => a.relativePath.localeCompare(b.relativePath, undefined, { numeric: true }));
+export interface FolderInspectionResult {
+  files: DetectedImageFile[];
+  folderName: string;
+  skippedCsvCount: number;
+  skippedSubfolderCount: number;
+  skippedSystemCount: number;
+  rawFiles: File[];
 }
 
-export async function readDroppedFilesByPredicate(
-  dataTransfer: DataTransfer,
-  predicate: (file: File) => boolean,
-  fallbackNoun = 'files'
-): Promise<{ files: DetectedImageFile[]; folderName: string }> {
-  const items = Array.from(dataTransfer.items || []);
-  const collected: DetectedImageFile[] = [];
-  let rootFolderName = '';
+export function inspectFolderFiles(
+  rawFiles: File[],
+  options?: { skipCsv?: boolean; rootOnly?: boolean; fallbackNoun?: string }
+): FolderInspectionResult {
+  const skipCsv = options?.skipCsv ?? true;
+  const rootOnly = options?.rootOnly ?? true;
+  const fallbackNoun = options?.fallbackNoun ?? 'files';
 
-  const readEntry = async (entry: FileSystemEntry, parentPath: string, depth: number): Promise<void> => {
+  const accepted: DetectedImageFile[] = [];
+  let skippedCsvCount = 0;
+  let skippedSubfolderCount = 0;
+  let skippedSystemCount = 0;
+  let detectedRootFolder = '';
+
+  for (const file of rawFiles) {
+    if (isIgnoredSystemFile(file)) {
+      skippedSystemCount += 1;
+      continue;
+    }
+    const rel = getRelativePath(file);
+    if (!detectedRootFolder && rel.includes('/')) {
+      detectedRootFolder = rel.split('/')[0];
+    }
+    if (rootOnly && !isDirectSelectedFolderFile(rel)) {
+      skippedSubfolderCount += 1;
+      continue;
+    }
+    if (skipCsv && isCsvFile(file)) {
+      skippedCsvCount += 1;
+      continue;
+    }
+    accepted.push({ file, relativePath: rel });
+  }
+
+  accepted.sort((a, b) =>
+    a.relativePath.localeCompare(b.relativePath, undefined, { numeric: true })
+  );
+
+  return {
+    files: accepted,
+    folderName:
+      detectedRootFolder ||
+      (accepted.length > 0 ? `Selected (${accepted.length} ${fallbackNoun})` : 'Empty Folder'),
+    skippedCsvCount,
+    skippedSubfolderCount,
+    skippedSystemCount,
+    rawFiles,
+  };
+}
+
+export function normalizeSelectedFiles(rawFiles: File[]): DetectedImageFile[] {
+  return inspectFolderFiles(rawFiles, { skipCsv: true, rootOnly: true }).files;
+}
+
+export async function readDroppedFolderDetailed(
+  dataTransfer: DataTransfer,
+  options?: { skipCsv?: boolean; rootOnly?: boolean; fallbackNoun?: string }
+): Promise<FolderInspectionResult> {
+  const skipCsv = options?.skipCsv ?? true;
+  const rootOnly = options?.rootOnly ?? true;
+  const fallbackNoun = options?.fallbackNoun ?? 'files';
+
+  const items = Array.from(dataTransfer.items || []);
+  const rawCollected: Array<{ file: File; rel: string }> = [];
+  let rootFolderName = '';
+  let skippedSubfolderCount = 0;
+  let skippedCsvCount = 0;
+  let skippedSystemCount = 0;
+
+  const readEntry = async (
+    entry: FileSystemEntry,
+    parentPath: string,
+    depth: number
+  ): Promise<void> => {
     if (entry.isFile) {
       const fileEntry = entry as FileSystemFileEntry;
       await new Promise<void>((resolve) => {
         fileEntry.file(
           (file) => {
-            if (predicate(file)) {
-              const rel = parentPath ? `${parentPath}/${file.name}` : file.name;
-              collected.push({ file, relativePath: rel });
-            }
+            const rel = (parentPath ? `${parentPath}/${file.name}` : file.name).replace(/\\/g, '/');
+            rawCollected.push({ file, rel });
             resolve();
           },
           () => resolve()
         );
       });
-    } else if (entry.isDirectory && depth === 0) {
-      if (!rootFolderName) rootFolderName = entry.name;
+    } else if (entry.isDirectory) {
+      if (depth === 0) {
+        if (!rootFolderName) rootFolderName = entry.name;
+      } else if (rootOnly) {
+        skippedSubfolderCount += 1;
+        return;
+      }
       const nextPath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
       const dirEntry = entry as FileSystemDirectoryEntry;
       const reader = dirEntry.createReader();
@@ -186,6 +257,8 @@ export async function readDroppedFilesByPredicate(
               }
               for (const child of entries) {
                 if (child.isFile) {
+                  await readEntry(child, nextPath, depth + 1);
+                } else if (child.isDirectory) {
                   await readEntry(child, nextPath, depth + 1);
                 }
               }
@@ -208,26 +281,124 @@ export async function readDroppedFilesByPredicate(
       await readEntry(entry, '', 0);
     }
   } else {
-    const rawFiles = Array.from(dataTransfer.files || []).filter(predicate);
-    for (const f of rawFiles) {
-      collected.push({ file: f, relativePath: getRelativePath(f) });
+    for (const f of Array.from(dataTransfer.files || [])) {
+      rawCollected.push({ file: f, rel: getRelativePath(f) });
     }
   }
 
-  collected.sort((a, b) =>
+  const accepted: DetectedImageFile[] = [];
+  const rawFiles: File[] = [];
+
+  for (const { file, rel } of rawCollected) {
+    if (isIgnoredSystemFile(file)) {
+      skippedSystemCount += 1;
+      continue;
+    }
+    rawFiles.push(file);
+    if (rootOnly && !isDirectSelectedFolderFile(rel)) {
+      skippedSubfolderCount += 1;
+      continue;
+    }
+    if (skipCsv && isCsvFile(file)) {
+      skippedCsvCount += 1;
+      continue;
+    }
+    accepted.push({ file, relativePath: rel });
+  }
+
+  accepted.sort((a, b) =>
     a.relativePath.localeCompare(b.relativePath, undefined, { numeric: true })
   );
 
-  let folderName = rootFolderName;
-  if (!folderName) {
-    const nested = collected.find((item) => item.relativePath.includes('/'));
-    folderName = nested ? nested.relativePath.split('/')[0] : `Batch (${collected.length} ${fallbackNoun})`;
+  return {
+    files: accepted,
+    folderName:
+      rootFolderName ||
+      extractFolderName(accepted) ||
+      `Batch (${accepted.length} ${fallbackNoun})`,
+    skippedCsvCount,
+    skippedSubfolderCount,
+    skippedSystemCount,
+    rawFiles,
+  };
+}
+
+export async function readDroppedFilesByPredicate(
+  dataTransfer: DataTransfer,
+  predicate: (file: File) => boolean,
+  fallbackNoun = 'files'
+): Promise<{ files: DetectedImageFile[]; folderName: string }> {
+  const detailed = await readDroppedFolderDetailed(dataTransfer, {
+    skipCsv: false,
+    rootOnly: true,
+    fallbackNoun,
+  });
+  const filtered = detailed.files.filter((item) => !item.file || predicate(item.file));
+  return {
+    files: filtered,
+    folderName: detailed.folderName,
+  };
+}
+
+type DirectoryPickerWindow = Window & {
+  showDirectoryPicker?: (opts?: { mode?: 'read' }) => Promise<FileSystemDirectoryHandle>;
+};
+
+export function supportsDirectoryPicker(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof (window as DirectoryPickerWindow).showDirectoryPicker === 'function'
+  );
+}
+
+export async function pickFolderWithWebUiFallback(): Promise<{
+  files: File[];
+  folderName: string;
+  cancelled?: boolean;
+  unsupported?: boolean;
+}> {
+  const win = window as DirectoryPickerWindow;
+  if (typeof win.showDirectoryPicker !== 'function') {
+    return { files: [], folderName: '', unsupported: true };
   }
 
-  return {
-    files: collected,
-    folderName,
-  };
+  try {
+    const dirHandle = await win.showDirectoryPicker({ mode: 'read' });
+    const files: File[] = [];
+    const rootName = dirHandle.name || 'Selected Folder';
+
+    // Walk up to 2 levels so user can toggle Root-Only vs Subfolders inside our custom web modal
+    const walk = async (handle: FileSystemDirectoryHandle, prefix: string, depth: number) => {
+      const iterable = handle as unknown as {
+        entries(): AsyncIterable<[string, FileSystemHandle]>;
+      };
+      for await (const [name, entry] of iterable.entries()) {
+        if (entry.kind === 'file') {
+          const fh = entry as FileSystemFileHandle;
+          try {
+            const file = await fh.getFile();
+            Object.defineProperty(file, 'webkitRelativePath', {
+              value: `${prefix}/${name}`,
+              configurable: true,
+            });
+            files.push(file);
+          } catch {
+            // skip unreadable file
+          }
+        } else if (entry.kind === 'directory' && depth < 1) {
+          await walk(entry as FileSystemDirectoryHandle, `${prefix}/${name}`, depth + 1);
+        }
+      }
+    };
+
+    await walk(dirHandle, rootName, 0);
+    return { files, folderName: rootName };
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { files: [], folderName: '', cancelled: true };
+    }
+    return { files: [], folderName: '', unsupported: true };
+  }
 }
 
 export async function readDroppedItems(

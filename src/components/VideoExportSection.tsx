@@ -1,6 +1,17 @@
 import { useMemo, useRef, useState } from 'react';
-import { FolderOpen, Film, Play, Square, Check, Trash2 } from 'lucide-react';
+import {
+  FolderOpen,
+  Film,
+  Play,
+  Square,
+  Check,
+  Trash2,
+  SlidersHorizontal,
+  CheckCircle2,
+  Loader2,
+} from 'lucide-react';
 import { WaterLoadingOverlay } from './WaterLoadingOverlay';
+import { FolderPickerModal } from './FolderPickerModal';
 import {
   STOCK_VIDEO_PLATFORMS,
   type StockPlatformId,
@@ -86,7 +97,8 @@ export function VideoExportSection({
   const folderInputRef = useRef<HTMLInputElement>(null);
   const filesInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [previewLimit, setPreviewLimit] = useState(120);
+  const [isFolderModalOpen, setIsFolderModalOpen] = useState(false);
+  const [previewLimit, setPreviewLimit] = useState(250);
 
   const previews = useMemo(() => {
     return files.slice(0, previewLimit).map((item) => {
@@ -140,7 +152,7 @@ export function VideoExportSection({
       onRequireAuth();
       return;
     }
-    folderInputRef.current?.click();
+    setIsFolderModalOpen(true);
   };
 
   const handleOpenFiles = () => {
@@ -148,7 +160,7 @@ export function VideoExportSection({
       onRequireAuth();
       return;
     }
-    filesInputRef.current?.click();
+    setIsFolderModalOpen(true);
   };
 
   const formatSummary = useMemo(() => {
@@ -228,6 +240,11 @@ export function VideoExportSection({
                   <p className="text-xs font-bold text-white truncate">{folderName}</p>
                   <p className="text-[11px] text-red-400 font-mono tabular-nums">
                     {files.length} total {formatSummary ? `· ${formatSummary}` : ''}
+                    {uploadProgress && uploadProgress.total > 0
+                      ? uploadProgress.done < uploadProgress.total
+                        ? ` · Saving ${uploadProgress.done}/${uploadProgress.total}`
+                        : ` · All saved`
+                      : ''}
                   </p>
                 </div>
 
@@ -236,9 +253,11 @@ export function VideoExportSection({
                     type="button"
                     disabled={isProcessing}
                     onClick={handleOpenFolder}
-                    className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    title="Open custom folder browser & settings"
+                    className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
-                    Change
+                    <SlidersHorizontal className="w-3 h-3 text-red-400" />
+                    <span>Folder UI</span>
                   </button>
                   {!isProcessing && (
                     <button
@@ -253,46 +272,85 @@ export function VideoExportSection({
                 </div>
               </div>
 
-              {/* Lightweight file list without decoding 100 video elements up front */}
-              <div className="bg-black/45 border border-white/6 rounded-lg max-h-36 overflow-y-auto divide-y divide-white/5">
-                {previews.map((item) => (
+              {uploadProgress && uploadProgress.total > 0 && uploadProgress.done < uploadProgress.total && (
+                <div className="h-1.5 rounded-full bg-black/60 overflow-hidden border border-white/5">
                   <div
-                    key={item.relativePath}
-                    className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px]"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-8 h-7 rounded border border-red-500/25 bg-red-950/30 text-red-300 font-mono text-[9px] font-bold flex items-center justify-center shrink-0">
-                        {item.ext}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="font-mono text-zinc-100 truncate" title={item.name}>
-                          {item.name}
-                        </p>
-                        {item.folderPart && (
-                          <p
-                            className="font-mono text-[10px] text-zinc-500 truncate"
-                            title={item.relativePath}
-                          >
-                            {item.folderPart}
+                    className="h-full rounded-full bg-gradient-to-r from-red-700 via-red-500 to-rose-400 transition-all duration-200"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round((uploadProgress.done / Math.max(1, uploadProgress.total)) * 100)
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
+
+              {/* Lightweight file list showing all selected videos with live upload status */}
+              <div className="bg-black/45 border border-white/6 rounded-lg max-h-48 overflow-y-auto divide-y divide-white/5">
+                {previews.map((item, idx) => {
+                  const isSaved = Boolean(uploadProgress && idx < uploadProgress.done);
+                  const isSaving = Boolean(
+                    uploadProgress &&
+                      uploadProgress.done < uploadProgress.total &&
+                      idx >= uploadProgress.done &&
+                      idx < uploadProgress.done + 6
+                  );
+                  return (
+                    <div
+                      key={item.relativePath}
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px]"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-8 h-7 rounded border border-red-500/25 bg-red-950/30 text-red-300 font-mono text-[9px] font-bold flex items-center justify-center shrink-0">
+                          {item.ext}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-mono text-zinc-100 truncate" title={item.name}>
+                            {item.name}
                           </p>
-                        )}
+                          {item.folderPart && (
+                            <p
+                              className="font-mono text-[10px] text-zinc-500 truncate"
+                              title={item.relativePath}
+                            >
+                              {item.folderPart}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isSaved ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : isSaving ? (
+                          <Loader2 className="w-3.5 h-3.5 text-red-400 animate-spin" />
+                        ) : null}
+                        <span className="text-zinc-500 font-mono tabular-nums">
+                          {item.size}
+                        </span>
                       </div>
                     </div>
-                    <span className="text-zinc-500 font-mono tabular-nums shrink-0">
-                      {item.size}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
                 {files.length > previews.length && (
-                  <div className="px-2 py-1.5 text-[11px] text-zinc-400 flex items-center justify-between font-mono">
+                  <div className="px-2 py-1.5 text-[11px] text-zinc-400 flex items-center justify-between gap-2 font-mono">
                     <span>+{files.length - previews.length} more videos queued</span>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewLimit((n) => n + 200)}
-                      className="text-red-400 hover:text-red-300 cursor-pointer"
-                    >
-                      Show more
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewLimit((n) => n + 250)}
+                        className="text-zinc-300 hover:text-white cursor-pointer"
+                      >
+                        +250
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewLimit(files.length)}
+                        className="text-red-400 hover:text-red-300 cursor-pointer"
+                      >
+                        Show All ({files.length})
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -497,6 +555,17 @@ export function VideoExportSection({
           </p>
         </div>
       </div>
+      <FolderPickerModal
+        open={isFolderModalOpen}
+        mode="video"
+        initialFiles={files}
+        initialFolderName={folderName}
+        uploadProgress={uploadProgress}
+        onClose={() => setIsFolderModalOpen(false)}
+        onConfirm={(selected, nextName) => {
+          onFilesSelected(selected, nextName);
+        }}
+      />
     </section>
   );
 }

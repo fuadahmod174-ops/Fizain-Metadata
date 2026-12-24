@@ -1,6 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { FolderOpen, Images, Play, Square, Check, Trash2 } from 'lucide-react';
+import {
+  FolderOpen,
+  Images,
+  Play,
+  Square,
+  Check,
+  Trash2,
+  SlidersHorizontal,
+  CheckCircle2,
+  Loader2,
+} from 'lucide-react';
 import { WaterLoadingOverlay } from './WaterLoadingOverlay';
+import { FolderPickerModal } from './FolderPickerModal';
 import {
   STOCK_PLATFORMS,
   type StockPlatformId,
@@ -89,7 +100,8 @@ export function FolderExportSection({
   const folderInputRef = useRef<HTMLInputElement>(null);
   const filesInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [previewLimit, setPreviewLimit] = useState(120);
+  const [isFolderModalOpen, setIsFolderModalOpen] = useState(false);
+  const [previewLimit, setPreviewLimit] = useState(250);
 
   // Create lightweight preview URLs only for browser-renderable local images (up to previewLimit)
   const previews = useMemo(() => {
@@ -154,7 +166,7 @@ export function FolderExportSection({
       onRequireAuth();
       return;
     }
-    folderInputRef.current?.click();
+    setIsFolderModalOpen(true);
   };
 
   const handleOpenFiles = () => {
@@ -162,7 +174,7 @@ export function FolderExportSection({
       onRequireAuth();
       return;
     }
-    filesInputRef.current?.click();
+    setIsFolderModalOpen(true);
   };
 
   const jpgCount = useMemo(
@@ -231,6 +243,11 @@ export function FolderExportSection({
                   <p className="text-xs font-bold text-white truncate">{folderName}</p>
                   <p className="text-[11px] text-red-400 font-mono tabular-nums">
                     {files.length} total {jpgCount > 0 ? `· ${jpgCount} JPG` : ''}
+                    {uploadProgress && uploadProgress.total > 0
+                      ? uploadProgress.done < uploadProgress.total
+                        ? ` · Saving ${uploadProgress.done}/${uploadProgress.total}`
+                        : ` · All saved`
+                      : ''}
                   </p>
                 </div>
 
@@ -239,9 +256,11 @@ export function FolderExportSection({
                     type="button"
                     disabled={isProcessing}
                     onClick={handleOpenFolder}
-                    className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    title="Open custom folder browser & settings"
+                    className="btn-3d-dark px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
-                    Change
+                    <SlidersHorizontal className="w-3 h-3 text-red-400" />
+                    <span>Folder UI</span>
                   </button>
                   {!isProcessing && (
                     <button
@@ -256,52 +275,94 @@ export function FolderExportSection({
                 </div>
               </div>
 
-              {/* Scrollable preview of JPG & image files inside selected folder */}
-              <div className="bg-black/45 border border-white/6 rounded-lg max-h-36 overflow-y-auto divide-y divide-white/5">
-                {previews.map((item) => (
+              {uploadProgress && uploadProgress.total > 0 && uploadProgress.done < uploadProgress.total && (
+                <div className="h-1.5 rounded-full bg-black/60 overflow-hidden border border-white/5">
                   <div
-                    key={item.relativePath}
-                    className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px]"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      {item.url ? (
-                        <img
-                          src={item.url}
-                          alt={item.name}
-                          loading="lazy"
-                          className="w-7 h-7 rounded object-cover border border-white/10 shrink-0 bg-zinc-900"
-                        />
-                      ) : (
-                        <span className="w-7 h-7 rounded border border-red-500/25 bg-red-950/30 text-red-300 font-mono text-[9px] font-bold flex items-center justify-center shrink-0">
-                          {item.ext}
-                        </span>
-                      )}
-                      <div className="min-w-0">
-                        <p className="font-mono text-zinc-100 truncate" title={item.name}>
-                          {item.name}
-                        </p>
-                        {item.folderPart && (
-                          <p className="font-mono text-[10px] text-zinc-500 truncate" title={item.relativePath}>
-                            {item.folderPart}
-                          </p>
+                    className="h-full rounded-full bg-gradient-to-r from-red-700 via-red-500 to-rose-400 transition-all duration-200"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round((uploadProgress.done / Math.max(1, uploadProgress.total)) * 100)
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
+
+              {/* Scrollable preview of all files inside selected folder with live upload status */}
+              <div className="bg-black/45 border border-white/6 rounded-lg max-h-48 overflow-y-auto divide-y divide-white/5">
+                {previews.map((item, idx) => {
+                  const isSaved = Boolean(uploadProgress && idx < uploadProgress.done);
+                  const isSaving = Boolean(
+                    uploadProgress &&
+                      uploadProgress.done < uploadProgress.total &&
+                      idx >= uploadProgress.done &&
+                      idx < uploadProgress.done + 8
+                  );
+                  return (
+                    <div
+                      key={item.relativePath}
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px]"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {item.url ? (
+                          <img
+                            src={item.url}
+                            alt={item.name}
+                            loading="lazy"
+                            className="w-7 h-7 rounded object-cover border border-white/10 shrink-0 bg-zinc-900"
+                          />
+                        ) : (
+                          <span className="w-7 h-7 rounded border border-red-500/25 bg-red-950/30 text-red-300 font-mono text-[9px] font-bold flex items-center justify-center shrink-0">
+                            {item.ext}
+                          </span>
                         )}
+                        <div className="min-w-0">
+                          <p className="font-mono text-zinc-100 truncate" title={item.name}>
+                            {item.name}
+                          </p>
+                          {item.folderPart && (
+                            <p
+                              className="font-mono text-[10px] text-zinc-500 truncate"
+                              title={item.relativePath}
+                            >
+                              {item.folderPart}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isSaved ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : isSaving ? (
+                          <Loader2 className="w-3.5 h-3.5 text-red-400 animate-spin" />
+                        ) : null}
+                        <span className="text-zinc-500 font-mono tabular-nums">
+                          {item.size}
+                        </span>
                       </div>
                     </div>
-                    <span className="text-zinc-500 font-mono tabular-nums shrink-0">
-                      {item.size}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
                 {files.length > previews.length && (
-                  <div className="px-2 py-1.5 text-[11px] text-zinc-400 flex items-center justify-between font-mono">
+                  <div className="px-2 py-1.5 text-[11px] text-zinc-400 flex items-center justify-between gap-2 font-mono">
                     <span>+{files.length - previews.length} more files queued</span>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewLimit((n) => n + 200)}
-                      className="text-red-400 hover:text-red-300 cursor-pointer"
-                    >
-                      Show more
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewLimit((n) => n + 250)}
+                        className="text-zinc-300 hover:text-white cursor-pointer"
+                      >
+                        +250
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewLimit(files.length)}
+                        className="text-red-400 hover:text-red-300 cursor-pointer"
+                      >
+                        Show All ({files.length})
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -504,6 +565,17 @@ export function FolderExportSection({
           </p>
         </div>
       </div>
+      <FolderPickerModal
+        open={isFolderModalOpen}
+        mode="image"
+        initialFiles={files}
+        initialFolderName={folderName}
+        uploadProgress={uploadProgress}
+        onClose={() => setIsFolderModalOpen(false)}
+        onConfirm={(selected, nextName) => {
+          onFilesSelected(selected, nextName);
+        }}
+      />
     </section>
   );
 }
