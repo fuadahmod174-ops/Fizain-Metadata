@@ -1508,8 +1508,8 @@ export async function downloadSelectedPlatformCsvs(
   const useOriginalFilenames = options?.useOriginalFilenames ?? !hasAnyStoredMedia;
   const includeOriginalFilenameCsvs = options?.includeOriginalFilenameCsvs ?? hasAnyStoredMedia;
 
-  // Single format + single platform + no stored media -> direct .csv download
-  if (!hasAnyStoredMedia && uniqueFormats.length === 1 && platformIds.length === 1 && !options?.onZipGenerated) {
+  // Single format + single platform + no embedded media -> direct standalone .csv download
+  if (!hasAnyStoredMedia && uniqueFormats.length === 1 && platformIds.length === 1) {
     const fmt = uniqueFormats[0];
     const pid = platformIds[0];
     const formatTag =
@@ -1519,7 +1519,11 @@ export async function downloadSelectedPlatformCsvs(
     const filename = `${safeBase}_${suffix}${formatTag}.csv`;
     const precomputed = precomputeCsvRows(items, fmt, mediaMode, false, useOriginalFilenames);
     const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, false);
-    triggerBlobDownload(filename, new Blob([content], { type: 'text/csv;charset=utf-8;' }));
+    const csvBlob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+    triggerBlobDownload(filename, csvBlob);
+    if (options?.onZipGenerated) {
+      await options.onZipGenerated({ filename, blob: csvBlob, partIndex: 1 });
+    }
     return {
       mode: 'single',
       downloadName: filename,
@@ -1541,7 +1545,7 @@ export async function downloadSelectedPlatformCsvs(
     includeOriginalFilenameCsvs
   );
 
-  // Put ALL CSVs and ALL embedded media files inside ONE single ZIP folder (no _part1/_part2 splitting).
+  // Put ALL CSVs (and embedded media when EXIF is enabled) inside ONE single ZIP folder.
   const zip = new JSZip();
   const singleFolder = zip.folder(safeBase) || zip;
   for (const csv of csvFiles) {
@@ -1578,7 +1582,7 @@ export async function downloadSelectedPlatformCsvs(
     }
   }
 
-  const zipFilename = `${safeBase}.zip`;
+  const zipFilename = hasAnyStoredMedia ? `${safeBase}.zip` : `${safeBase}_csv.zip`;
   options?.onProgress?.(mediaTasks.length, mediaTasks.length, `Building ${zipFilename}...`);
   const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
   triggerBlobDownload(zipFilename, zipBlob);

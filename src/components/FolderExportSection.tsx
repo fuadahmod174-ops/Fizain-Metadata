@@ -441,8 +441,8 @@ export function FolderExportSection({
               <label
                 title={
                   includeExif
-                    ? 'CSV is required when EXIF is enabled because filenames are updated'
-                    : 'Download platform CSVs using your original uploaded filenames'
+                    ? 'Click to switch to CSV Files only (skips EXIF / embedded files)'
+                    : 'CSV Files only mode active (uses original uploaded filenames, no EXIF/media)'
                 }
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer select-none ${
                   includeCsv
@@ -479,7 +479,7 @@ export function FolderExportSection({
             <span className="text-[10px] text-zinc-500">
               {includeExif
                 ? '1 ZIP folder (EXIF + renamed & original-name CSVs)'
-                : 'CSV only using original uploaded filenames'}
+                : 'CSV files only (no EXIF / embedded media)'}
             </span>
           </div>
 
@@ -493,7 +493,7 @@ export function FolderExportSection({
             }`}
           >
             {!includeExif
-              ? 'CSV-only mode: skips EXIF embedding and writes original uploaded filenames so direct uploads are accepted without renaming.'
+              ? 'CSV-only mode: generates only CSV files (no EXIF or embedded media) using your original uploaded filenames.'
               : targetFormats.length > 1
                 ? `Multi-format export enabled (${targetFormats.length} formats): puts all embedded images and format-named CSVs together inside one single ZIP folder (${targetFormats
                     .map((f) => (f === 'original' ? 'Jpg/Jpeg' : f))

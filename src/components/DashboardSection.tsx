@@ -252,7 +252,14 @@ export function DashboardSection({
             )}
 
             <div className="flex items-center gap-1.5 mr-1">
-              <label className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/[0.04] border border-white/10 text-[11px] text-zinc-200 cursor-pointer select-none">
+              <label
+                title={
+                  includeExif
+                    ? 'Click to switch to CSV files only (skips EXIF / embedded media)'
+                    : 'CSV files only mode active (no EXIF / embedded media)'
+                }
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/[0.04] border border-white/10 text-[11px] text-zinc-200 cursor-pointer select-none"
+              >
                 <input
                   type="checkbox"
                   checked={includeCsv}
@@ -261,7 +268,10 @@ export function DashboardSection({
                 />
                 <span>CSV</span>
               </label>
-              <label className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/[0.04] border border-white/10 text-[11px] text-zinc-200 cursor-pointer select-none">
+              <label
+                title="Include EXIF / embedded media files alongside CSVs"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/[0.04] border border-white/10 text-[11px] text-zinc-200 cursor-pointer select-none"
+              >
                 <input
                   type="checkbox"
                   checked={includeExif}

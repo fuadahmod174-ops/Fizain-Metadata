@@ -434,8 +434,8 @@ export function VideoExportSection({
               <label
                 title={
                   includeExif
-                    ? 'CSV is required when EXIF is enabled because filenames are updated'
-                    : 'Download platform CSVs using your original uploaded filenames'
+                    ? 'Click to switch to CSV Files only (skips EXIF / embedded videos)'
+                    : 'CSV Files only mode active (uses original uploaded filenames, no EXIF/videos)'
                 }
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer select-none ${
                   includeCsv
@@ -472,7 +472,7 @@ export function VideoExportSection({
             <span className="text-[10px] text-zinc-500">
               {includeExif
                 ? '1 ZIP folder (EXIF + renamed & original-name CSVs)'
-                : 'CSV only using original uploaded filenames'}
+                : 'CSV files only (no EXIF / embedded videos)'}
             </span>
           </div>
 
@@ -486,7 +486,7 @@ export function VideoExportSection({
             }`}
           >
             {!includeExif
-              ? 'CSV-only mode: skips EXIF/video bundling and writes original uploaded filenames so direct uploads are accepted without renaming.'
+              ? 'CSV-only mode: generates only CSV files (no EXIF or embedded videos) using your original uploaded filenames.'
               : targetFormats.length > 1
                 ? `Multi-format video export (${targetFormats.length} formats): puts all embedded videos and CSVs together inside one single ZIP folder (${targetFormats
                     .map((f) => (f === 'original' ? 'original' : f))

@@ -702,12 +702,17 @@ function WorkspaceApp() {
     (mode: WorkspaceMode) => {
       const exifOn = mode === 'video' ? videoIncludeExif : includeExif;
       if (exifOn) {
-        showToast('CSV is automatically kept selected when EXIF is enabled so renamed filenames match.');
-        if (mode === 'video') setVideoIncludeCsv(true);
-        else setIncludeCsv(true);
+        if (mode === 'video') {
+          setVideoIncludeExif(false);
+          setVideoIncludeCsv(true);
+        } else {
+          setIncludeExif(false);
+          setIncludeCsv(true);
+        }
+        showToast('Switched to CSV Files only — EXIF and embedded files will be skipped.');
         return;
       }
-      showToast('CSV Files stays selected in CSV-only mode (uses original uploaded filenames).');
+      showToast('CSV Files only mode is active (original uploaded filenames, no EXIF/media).');
       if (mode === 'video') setVideoIncludeCsv(true);
       else setIncludeCsv(true);
     },
@@ -1414,15 +1419,17 @@ function WorkspaceApp() {
           sessionId: zip.sessionId,
           key: zip.r2Key,
           filename: zip.filename,
-          mimeType: 'application/zip',
+          mimeType: zip.filename.toLowerCase().endsWith('.csv')
+            ? 'text/csv;charset=utf-8;'
+            : 'application/zip',
         });
         if (!downloaded) {
-          throw new Error('Saved ZIP has expired or was removed from cloud storage.');
+          throw new Error('Saved file has expired or was removed from cloud storage.');
         }
         triggerBlobDownload(zip.filename, downloaded);
         showToast(`Downloaded ${zip.filename} from cloud storage.`);
       } catch (err: unknown) {
-        showToast(err instanceof Error ? err.message : 'Failed to download saved ZIP.');
+        showToast(err instanceof Error ? err.message : 'Failed to download saved file.');
       } finally {
         setIsExporting(false);
         setExportProgress(null);
@@ -1448,10 +1455,12 @@ function WorkspaceApp() {
             sessionId: zip.sessionId,
             key: zip.r2Key,
             filename: zip.filename,
-            mimeType: 'application/zip',
+            mimeType: zip.filename.toLowerCase().endsWith('.csv')
+              ? 'text/csv;charset=utf-8;'
+              : 'application/zip',
           });
           if (!downloaded) {
-            throw new Error(`Saved ZIP "${zip.filename}" has expired or was deleted.`);
+            throw new Error(`Saved file "${zip.filename}" has expired or was deleted.`);
           }
           triggerBlobDownload(zip.filename, downloaded);
           if (i < list.length - 1) {
@@ -1526,11 +1535,14 @@ function WorkspaceApp() {
                   currentFilename: `Saving ${filename} to cloud (2h)...`,
                 });
                 try {
-                  const zipFile = new File([blob], filename, { type: 'application/zip' });
+                  const fileMime = filename.toLowerCase().endsWith('.csv')
+                    ? 'text/csv;charset=utf-8;'
+                    : 'application/zip';
+                  const uploadFile = new File([blob], filename, { type: fileMime });
                   const ref = await uploadFileToR2TempSession(
                     exportSessionId,
                     `zip_${partIndex}_${filename}`,
-                    zipFile
+                    uploadFile
                   );
                   if (ref) {
                     uploadedZips.push({
@@ -1604,19 +1616,19 @@ function WorkspaceApp() {
         resetModeWorkspaceUI(mode);
       }
 
-      const embeddedNote =
-        outcome.embeddedMediaCount > 0
-          ? ` + ${outcome.embeddedMediaCount} embedded ${isVideo ? 'videos' : 'images'}`
-          : '';
+      const isCsvOnlyExport = outcome.embeddedMediaCount === 0;
+      const embeddedNote = isCsvOnlyExport
+        ? ' (CSV files only — no EXIF / embedded media)'
+        : ` + ${outcome.embeddedMediaCount} embedded ${isVideo ? 'videos' : 'images'}`;
 
       const summaryToast =
         uploadedZips.length > 0 && !options?.keepRawOnFailed
-          ? `Saved ${uploadedZips.map((z) => z.filename).join(', ')} to Saved Files for 2h. Workspace reset for your next batch.`
+          ? `Saved ${uploadedZips.map((z) => z.filename).join(', ')}${embeddedNote} to Saved Files for 2h. Workspace reset for your next batch.`
           : uploadedZips.length > 0
-            ? `Downloaded ${outcome.downloadName}${embeddedNote}. Saved ZIP on web for 2h.`
+            ? `Downloaded ${outcome.downloadName}${embeddedNote}. Saved on web for 2h.`
             : outcome.mode === 'folder'
               ? `Downloaded ${outcome.fileCount} CSVs${embeddedNote} in ${outcome.downloadName}.`
-              : `Downloaded ${outcome.downloadName} to Downloads.`;
+              : `Downloaded ${outcome.downloadName}${embeddedNote} to Downloads.`;
 
       setExportCompletePopup({
         filenames:
@@ -2351,8 +2363,16 @@ function WorkspaceApp() {
             <p className="text-xs text-zinc-300 leading-relaxed">
               {exportCompletePopup.savedToCloud ? (
                 <>
-                  Your files have been <strong className="text-white">downloaded</strong> and
-                  automatically stored in the{' '}
+                  Your{' '}
+                  <strong className="text-white">
+                    {exportCompletePopup.embeddedMediaCount === 0
+                      ? 'CSV files only (no EXIF / embedded files)'
+                      : `CSVs + ${exportCompletePopup.embeddedMediaCount} embedded ${
+                          exportCompletePopup.isVideo ? 'videos' : 'images'
+                        }`}
+                  </strong>{' '}
+                  have been <strong className="text-white">downloaded</strong> and automatically
+                  stored in the{' '}
                   <strong className="text-emerald-300">web cloud server (R2)</strong> for 2 hours.
                   {exportCompletePopup.inSavedFiles && (
                     <> You can re-download them anytime from Saved Files.</>
@@ -2360,8 +2380,16 @@ function WorkspaceApp() {
                 </>
               ) : (
                 <>
-                  Your files have been <strong className="text-white">downloaded</strong>, but
-                  saving to the web cloud server failed.
+                  Your{' '}
+                  <strong className="text-white">
+                    {exportCompletePopup.embeddedMediaCount === 0
+                      ? 'CSV files only (no EXIF / embedded files)'
+                      : `CSVs + ${exportCompletePopup.embeddedMediaCount} embedded ${
+                          exportCompletePopup.isVideo ? 'videos' : 'images'
+                        }`}
+                  </strong>{' '}
+                  have been <strong className="text-white">downloaded</strong>, but saving to the
+                  web cloud server failed.
                   {exportCompletePopup.cloudError ? ` (${exportCompletePopup.cloudError})` : ''}
                 </>
               )}
