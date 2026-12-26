@@ -114,7 +114,6 @@ import { VideoExportSection, VIDEO_FORMAT_OPTIONS } from './components/VideoExpo
 import { DashboardSection } from './components/DashboardSection';
 import { SavedFilesSection } from './components/SavedFilesSection';
 import { PrivacyPolicyPage, TermsOfServicePage } from './components/LegalPages';
-import { ApiQuotaWarningToast } from './components/ApiQuotaWarning';
 
 const KEYS_STORAGE_PREFIX = 'fizainmetadata_keys_v1_';
 const LEGACY_KEYS_STORAGE_PREFIX = 'crimsonstock_keys_v1_';
@@ -964,39 +963,20 @@ function WorkspaceApp() {
     }
   }, [user?.uid]);
 
-  const hasLowOrCoolingApiKey = connectedKeys.some(
-    (k) => k.enabled && (k.status === 'cooldown' || k.status === 'exhausted')
-  );
-
   useEffect(() => {
-    if (savedExports.length === 0 && !hasLowOrCoolingApiKey) return;
+    if (savedExports.length === 0) return;
     const id = window.setInterval(() => {
       const now = Date.now();
       setNowMs(now);
-      if (savedExports.length > 0) {
-        const expired = savedExports.filter((item) => item.expiresAt <= now);
-        if (expired.length > 0) {
-          for (const exp of expired) {
-            void deleteSavedExportFromR2(exp, user?.uid).then((next) => setSavedExports(next));
-          }
+      const expired = savedExports.filter((item) => item.expiresAt <= now);
+      if (expired.length > 0) {
+        for (const exp of expired) {
+          void deleteSavedExportFromR2(exp, user?.uid).then((next) => setSavedExports(next));
         }
-      }
-      if (hasLowOrCoolingApiKey) {
-        setConnectedKeys((prev) => {
-          let changed = false;
-          const next = prev.map((k) => {
-            if (k.status === 'cooldown' && k.cooldownUntil && k.cooldownUntil <= now) {
-              changed = true;
-              return { ...k, status: 'ready' as const, cooldownUntil: 0, lastError: undefined };
-            }
-            return k;
-          });
-          return changed ? next : prev;
-        });
       }
     }, 1000);
     return () => clearInterval(id);
-  }, [savedExports, hasLowOrCoolingApiKey, user?.uid]);
+  }, [savedExports, user?.uid]);
 
   const resetModeWorkspaceUI = useCallback(
     (mode: WorkspaceMode) => {
@@ -1451,6 +1431,7 @@ function WorkspaceApp() {
 
   const handleFilesSelected = (picked: DetectedImageFile[], name: string) => {
     const enriched = startImmediateR2Upload('image', picked, name);
+    // Start reading & decoding all previews straight into browser RAM immediately while R2 uploads run in parallel
     const prewarmToken = uploadTokenRef.current.image;
     prewarmImagePreviewsInBrowserMemory(enriched, {
       shouldAbort: () => uploadTokenRef.current.image !== prewarmToken,
@@ -3144,7 +3125,6 @@ function WorkspaceApp() {
               connectedKeys={connectedKeys}
               hasServerGeminiKey={hasServerGeminiKey}
               useServerFallback={useServerFallback}
-              nowMs={nowMs}
               onRequireAuth={() => void handleDirectGoogleLogin()}
               onToggleServerFallback={setUseServerFallback}
               onAddKey={handleAddKey}
@@ -3430,7 +3410,6 @@ function WorkspaceApp() {
           </nav>
         </div>
       </footer>
-      <ApiQuotaWarningToast keys={connectedKeys} nowMs={nowMs} />
     </div>
   );
 }

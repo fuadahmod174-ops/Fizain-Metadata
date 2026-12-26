@@ -14,14 +14,12 @@ import {
   X,
 } from 'lucide-react';
 import { AI_MODELS, getModelDef, type ConnectedKey } from '../data/models';
-import { getApiLowInfo } from './ApiQuotaWarning';
 
 interface ModelPoolSectionProps {
   isSignedIn: boolean;
   connectedKeys: ConnectedKey[];
   hasServerGeminiKey: boolean;
   useServerFallback: boolean;
-  nowMs?: number;
   onRequireAuth: () => void;
   onToggleServerFallback: (val: boolean) => void;
   onAddKey: (key: ConnectedKey) => void;
@@ -35,7 +33,6 @@ export function ModelPoolSection({
   connectedKeys,
   hasServerGeminiKey,
   useServerFallback,
-  nowMs,
   onRequireAuth,
   onToggleServerFallback,
   onAddKey,
@@ -271,9 +268,7 @@ export function ModelPoolSection({
 
       {connectedKeys.length > 0 && (
         <div className="mt-3 pt-3 border-t border-white/8 flex flex-wrap gap-2">
-          {connectedKeys.map((k) => {
-            const lowInfo = getApiLowInfo(k, nowMs ?? Date.now());
-            return (
+          {connectedKeys.map((k) => (
             <div
               key={k.id}
               className={`well-3d rounded-lg px-2.5 py-1.5 flex items-center gap-2 text-xs ${
@@ -282,7 +277,7 @@ export function ModelPoolSection({
             >
               <span className="font-medium text-zinc-200 max-w-[190px] truncate">{k.label}</span>
               <span
-                title={lowInfo ? `${lowInfo.reason} — ${lowInfo.resetText}` : k.lastError || ''}
+                title={k.lastError || ''}
                 className={`font-mono tabular-nums text-[11px] ${
                   k.status === 'ready'
                     ? 'text-emerald-400'
@@ -299,17 +294,15 @@ export function ModelPoolSection({
                   <span className="inline-flex items-center gap-1">
                     <Clock className="w-3 h-3" />{' '}
                     {connectedKeys.filter((x) => x.enabled && x.status !== 'exhausted').length > 1
-                      ? `Swap${lowInfo ? ` · ${lowInfo.shortCountdown}` : ''}`
-                      : `Wait${lowInfo ? ` · ${lowInfo.shortCountdown}` : ''}`}
+                      ? 'Swap'
+                      : 'Wait'}
                   </span>
                 )}
                 {k.status === 'exhausted' &&
                   (/quota|credit|billing|402|balance|insufficient_quota|spend/i.test(
                     k.lastError || ''
                   )
-                    ? lowInfo && lowInfo.shortCountdown !== 'Low'
-                      ? `Quota · ${lowInfo.shortCountdown}`
-                      : 'No Credits'
+                    ? 'No Credits'
                     : 'Auth Err')}
                 {k.status === 'error' && 'Retry'}
               </span>
@@ -348,8 +341,7 @@ export function ModelPoolSection({
                 <Trash2 className="w-3 h-3" />
               </button>
             </div>
-            );
-          })}
+          ))}
         </div>
       )}
 

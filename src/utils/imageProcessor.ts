@@ -648,12 +648,12 @@ export function prewarmImagePreviewsInBrowserMemory(
   const files = items
     .map((item) => item.file)
     .filter((f): f is File => Boolean(f && f.size > 0))
-    .slice(0, options?.maxItems ?? 1000);
+    .slice(0, options?.maxItems ?? 5000);
 
   if (files.length === 0) return;
 
   let cursor = 0;
-  const workerCount = Math.min(8, files.length);
+  const workerCount = Math.min(16, files.length);
 
   const runWorker = async () => {
     let processed = 0;
@@ -664,7 +664,7 @@ export function prewarmImagePreviewsInBrowserMemory(
       if (getCachedPreview(file)) continue;
       await compressImageForAI(file).catch(() => undefined);
       processed += 1;
-      if (processed % 16 === 0) {
+      if (processed % 12 === 0) {
         await new Promise<void>((r) => setTimeout(r, 0));
       }
     }
