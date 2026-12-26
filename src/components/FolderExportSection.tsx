@@ -642,8 +642,8 @@ export function FolderExportSection({
             </div>
             <span className="text-[10px] text-zinc-500">
               {includeExif
-                ? '1 ZIP folder (EXIF + renamed & original-name CSVs)'
-                : 'CSV files only (no EXIF / embedded media)'}
+                ? '1 ZIP (EXIF + renamed & orig/ CSVs)'
+                : 'Original-name CSVs only (no embedded CSV or media)'}
             </span>
           </div>
 
@@ -657,14 +657,14 @@ export function FolderExportSection({
             }`}
           >
             {!includeExif
-              ? 'CSV-only mode: generates only CSV files (no EXIF or embedded media) using your original uploaded filenames.'
+              ? 'CSV-only mode: creates only original-filename CSVs inside short platform folders (e.g. Adobe Stock/, Shutterstock/) — no separate embedded-file CSV, orig/ folder, or EXIF media.'
               : targetFormats.length > 1
-                ? `Multi-format export enabled (${targetFormats.length} formats): puts all embedded images and format-named CSVs together inside one single ZIP folder (${targetFormats
+                ? `Multi-format export enabled (${targetFormats.length} formats): puts embedded images in Media/, renamed CSVs in platform folders, and orig/ CSVs inside one ZIP (${targetFormats
                     .map((f) => (f === 'original' ? 'Jpg/Jpeg' : f))
                     .join(', ')}).`
                 : targetFormats[0] === 'original'
-                  ? 'Groups CSVs into short platform folders (e.g. Adobe Stock/, Shutterstock/) with no extra wrapper folder, plus orig/ CSVs.'
-                  : `Converts CSV and embedded image filenames to .${targetFormats[0]} inside one single ZIP folder.`}
+                  ? 'Groups embedded-name CSVs into short platform folders (e.g. Adobe Stock/, Shutterstock/) with orig/ CSVs and Media/ inside one ZIP.'
+                  : `Converts CSV and embedded image filenames to .${targetFormats[0]} (plus orig/ CSVs) inside one single ZIP folder.`}
           </p>
         </div>
       </div>

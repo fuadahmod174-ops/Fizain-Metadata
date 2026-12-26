@@ -1932,6 +1932,7 @@ function WorkspaceApp() {
       return;
     }
 
+    const wantsCsv = isVideo ? videoIncludeCsv : includeCsv;
     const wantsExif = isVideo ? videoIncludeExif : includeExif;
     const hasRawMedia = exportItems.some((item) => Boolean(item.mediaStorageId));
     const currentSess = r2SessionRef.current[mode];
@@ -1953,9 +1954,10 @@ function WorkspaceApp() {
         folder,
         mode,
         {
+          includeCsv: wantsCsv,
           includeEmbeddedMedia: shouldEmbedMedia,
-          useOriginalFilenames: !wantsExif,
-          includeOriginalFilenameCsvs: shouldEmbedMedia,
+          useOriginalFilenames: !shouldEmbedMedia,
+          includeOriginalFilenameCsvs: wantsCsv && shouldEmbedMedia,
           onProgress: (done, total, currentFilename) => {
             setExportProgress({ done, total, currentFilename });
           },
@@ -2050,8 +2052,10 @@ function WorkspaceApp() {
 
       const isCsvOnlyExport = outcome.embeddedMediaCount === 0;
       const embeddedNote = isCsvOnlyExport
-        ? ' (CSV files only — no EXIF / embedded media)'
-        : ` + ${outcome.embeddedMediaCount} embedded ${isVideo ? 'videos' : 'images'}`;
+        ? ' (original-name CSVs only — no EXIF / embedded media)'
+        : outcome.fileCount === 0
+          ? ` (${outcome.embeddedMediaCount} embedded ${isVideo ? 'videos' : 'images'} only)`
+          : ` + ${outcome.embeddedMediaCount} embedded ${isVideo ? 'videos' : 'images'}`;
 
       const summaryToast =
         uploadedZips.length > 0 && !options?.keepRawOnFailed
@@ -2155,7 +2159,12 @@ function WorkspaceApp() {
           entry.targetFormats,
           entry.folderName,
           entry.mode,
-          { includeEmbeddedMedia: false, useOriginalFilenames: true }
+          {
+            includeCsv: true,
+            includeEmbeddedMedia: false,
+            useOriginalFilenames: true,
+            includeOriginalFilenameCsvs: false,
+          }
         );
         showToast(`Downloaded original-filename CSVs for ${entry.zips[0]?.filename || entry.folderName}.`);
       } catch (err: unknown) {

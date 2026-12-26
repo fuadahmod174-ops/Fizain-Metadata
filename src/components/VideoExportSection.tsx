@@ -650,8 +650,8 @@ export function VideoExportSection({
             </div>
             <span className="text-[10px] text-zinc-500">
               {includeExif
-                ? '1 ZIP folder (EXIF + renamed & original-name CSVs)'
-                : 'CSV files only (no EXIF / embedded videos)'}
+                ? '1 ZIP (EXIF + renamed & orig/ CSVs)'
+                : 'Original-name CSVs only (no embedded CSV or videos)'}
             </span>
           </div>
 
@@ -665,14 +665,14 @@ export function VideoExportSection({
             }`}
           >
             {!includeExif
-              ? 'CSV-only mode: generates only CSV files (no EXIF or embedded videos) using your original uploaded filenames.'
+              ? 'CSV-only mode: creates only original-filename CSVs inside short platform folders (e.g. Adobe Stock/, Shutterstock/) — no separate embedded-file CSV, orig/ folder, or EXIF videos.'
               : targetFormats.length > 1
-                ? `Multi-format video export (${targetFormats.length} formats): puts all embedded videos and CSVs together inside one single ZIP folder (${targetFormats
+                ? `Multi-format video export (${targetFormats.length} formats): puts embedded videos in Media/, renamed CSVs in platform folders, and orig/ CSVs inside one ZIP (${targetFormats
                     .map((f) => (f === 'original' ? 'original' : f))
                     .join(', ')}).`
                 : targetFormats[0] === 'original'
-                  ? 'Groups CSVs into short platform folders (e.g. Adobe Stock/, Shutterstock/) with no extra wrapper folder, plus orig/ CSVs.'
-                  : `Rewrites CSV and bundled video filenames to .${targetFormats[0]} inside one single ZIP folder.`}
+                  ? 'Groups embedded-name CSVs into short platform folders (e.g. Adobe Stock/, Shutterstock/) with orig/ CSVs and Media/ inside one ZIP.'
+                  : `Rewrites CSV and bundled video filenames to .${targetFormats[0]} (plus orig/ CSVs) inside one single ZIP folder.`}
           </p>
         </div>
       </div>

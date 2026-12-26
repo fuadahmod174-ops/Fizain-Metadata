@@ -1345,6 +1345,7 @@ export interface GeneratedZipPayload {
 }
 
 export interface DownloadExportOptions {
+  includeCsv?: boolean;
   includeEmbeddedMedia?: boolean;
   useOriginalFilenames?: boolean;
   includeOriginalFilenameCsvs?: boolean;
@@ -1443,7 +1444,8 @@ function buildUniqueMediaTasks(
   platformCatalog: StockPlatformInfo[],
   safeBase: string,
   useOriginalFilenames: boolean,
-  includeOriginalFilenameCsvs: boolean
+  includeOriginalFilenameCsvs: boolean,
+  includeCsv = true
 ): {
   csvFiles: Array<{ filename: string; content: string; subfolder?: string }>;
   mediaTasks: MediaExportTask[];
@@ -1467,32 +1469,39 @@ function buildUniqueMediaTasks(
       (r) => r.fname.toLowerCase() !== r.originalFname.toLowerCase()
     );
 
-    for (const pid of uniquePlatformIds) {
-      const info = platformCatalog.find((p) => p.id === pid);
-      const suffix = info?.fileSuffix ?? pid;
-      const platformFolder = getPlatformFolderName(pid, info);
-      const filename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, false);
-      const csvKey = `${platformFolder.toLowerCase()}::${filename.toLowerCase()}`;
-      if (!writtenCsvKeys.has(csvKey)) {
-        writtenCsvKeys.add(csvKey);
-        const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, false);
-        csvFiles.push({ filename, content, subfolder: platformFolder });
-      }
+    if (includeCsv) {
+      for (const pid of uniquePlatformIds) {
+        const info = platformCatalog.find((p) => p.id === pid);
+        const suffix = info?.fileSuffix ?? pid;
+        const platformFolder = getPlatformFolderName(pid, info);
+        const filename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, false);
+        const csvKey = `${platformFolder.toLowerCase()}::${filename.toLowerCase()}`;
+        if (!writtenCsvKeys.has(csvKey)) {
+          writtenCsvKeys.add(csvKey);
+          const content = buildPlatformCsvFromPrecomputed(
+            pid,
+            precomputed,
+            mediaMode,
+            useOriginalFilenames
+          );
+          csvFiles.push({ filename, content, subfolder: platformFolder });
+        }
 
-      // When EXIF embedding renames files, also provide matching CSVs with the original
-      // uploaded filenames inside a short /orig subfolder of that platform.
-      if (includeOriginalFilenameCsvs && hasAnyStoredMedia && hasRenamedRows) {
-        const origSubfolder = `${platformFolder}/orig`;
-        const origFilename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, true);
-        const origKey = `${origSubfolder.toLowerCase()}::${origFilename.toLowerCase()}`;
-        if (!writtenCsvKeys.has(origKey)) {
-          writtenCsvKeys.add(origKey);
-          const origContent = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, true);
-          csvFiles.push({
-            filename: origFilename,
-            content: origContent,
-            subfolder: origSubfolder,
-          });
+        // Only when BOTH CSV and embedded EXIF media are included (and files were renamed)
+        // add a matching original-filename CSV inside that platform's /orig subfolder.
+        if (includeOriginalFilenameCsvs && hasAnyStoredMedia && hasRenamedRows) {
+          const origSubfolder = `${platformFolder}/orig`;
+          const origFilename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, true);
+          const origKey = `${origSubfolder.toLowerCase()}::${origFilename.toLowerCase()}`;
+          if (!writtenCsvKeys.has(origKey)) {
+            writtenCsvKeys.add(origKey);
+            const origContent = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, true);
+            csvFiles.push({
+              filename: origFilename,
+              content: origContent,
+              subfolder: origSubfolder,
+            });
+          }
         }
       }
     }
@@ -1587,21 +1596,34 @@ export async function downloadSelectedPlatformCsvs(
     new Set(rawFormats.length > 0 ? rawFormats : ['original'])
   );
 
+  const wantsCsv = options?.includeCsv ?? true;
   const wantsEmbeddedMedia = options?.includeEmbeddedMedia ?? true;
   const hasAnyStoredMedia =
     wantsEmbeddedMedia && items.some((item) => Boolean(item.mediaStorageId));
-  const useOriginalFilenames = options?.useOriginalFilenames ?? !hasAnyStoredMedia;
-  const includeOriginalFilenameCsvs = options?.includeOriginalFilenameCsvs ?? hasAnyStoredMedia;
+  // When no embedded media files are being exported (CSV-only mode or expired raw media),
+  // always use original uploaded filenames so CSVs never reference nonexistent renamed files.
+  const useOriginalFilenames = !wantsEmbeddedMedia
+    ? true
+    : !hasAnyStoredMedia
+      ? (options?.useOriginalFilenames ?? true)
+      : (options?.useOriginalFilenames ?? false);
+  const includeOriginalFilenameCsvs =
+    wantsCsv && hasAnyStoredMedia && (options?.includeOriginalFilenameCsvs ?? true);
 
   // Single format + single platform + no embedded media -> direct standalone .csv download
-  if (!hasAnyStoredMedia && uniqueFormats.length === 1 && platformIds.length === 1) {
+  if (wantsCsv && !hasAnyStoredMedia && uniqueFormats.length === 1 && platformIds.length === 1) {
     const fmt = uniqueFormats[0];
     const pid = platformIds[0];
     const info = platformCatalog.find((p) => p.id === pid);
     const suffix = info?.fileSuffix ?? pid;
     const filename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, false);
     const precomputed = precomputeCsvRows(items, fmt, mediaMode, false, useOriginalFilenames);
-    const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, false);
+    const content = buildPlatformCsvFromPrecomputed(
+      pid,
+      precomputed,
+      mediaMode,
+      useOriginalFilenames
+    );
     const csvBlob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
     triggerBlobDownload(filename, csvBlob);
     if (options?.onZipGenerated) {
@@ -1625,7 +1647,8 @@ export async function downloadSelectedPlatformCsvs(
     platformCatalog,
     safeBase,
     useOriginalFilenames,
-    includeOriginalFilenameCsvs
+    includeOriginalFilenameCsvs,
+    wantsCsv
   );
 
   // Place each platform's CSV formats in its own short folder directly at the ZIP root

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { WaterLoadingOverlay } from './WaterLoadingOverlay';
 import {
+  convertFilenameExtension,
   resolveCsvFilename,
   type ExtractedMetadataItem,
   type StockPlatformId,
@@ -155,11 +156,17 @@ export function DashboardSection({
     [results]
   );
 
+  const usesEmbeddedFilenames = includeExif && (hasStoredMedia || results.length === 0);
+
   const filteredResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return results;
     return results.filter((r) => {
-      const csvName = resolveCsvFilename(r, primaryFormat).toLowerCase();
+      const csvName = (
+        usesEmbeddedFilenames
+          ? resolveCsvFilename(r, primaryFormat)
+          : convertFilenameExtension(r.originalFilename, primaryFormat)
+      ).toLowerCase();
       return (
         csvName.includes(q) ||
         r.originalFilename.toLowerCase().includes(q) ||
@@ -167,7 +174,7 @@ export function DashboardSection({
         r.tags.some((t) => t.includes(q))
       );
     });
-  }, [results, searchQuery, primaryFormat]);
+  }, [results, searchQuery, primaryFormat, usesEmbeddedFilenames]);
 
   return (
     <section id="dashboard" className="space-y-4">
@@ -387,7 +394,7 @@ export function DashboardSection({
               <h3 className="text-sm font-bold text-white">
                 Results {results.length > 0 ? `(${results.length})` : `(${savedExports.length})`}
               </h3>
-              {results.length > 0 && (
+              {results.length > 0 && usesEmbeddedFilenames && (
                 <>
                   <button
                     type="button"
@@ -634,23 +641,36 @@ export function DashboardSection({
               </thead>
               <tbody className="divide-y divide-white/5 text-xs">
                 {filteredResults.slice(0, visibleLimit).map((row) => {
-                  const csvFilename = resolveCsvFilename(row, primaryFormat);
+                  const csvFilename = usesEmbeddedFilenames
+                    ? resolveCsvFilename(row, primaryFormat)
+                    : convertFilenameExtension(row.originalFilename, primaryFormat);
                   return (
                     <tr key={row.id} className="hover:bg-white/[0.02]">
                       <td className="py-1 px-2 min-w-[200px] max-w-[260px]">
-                        <input
-                          type="text"
-                          value={csvFilename}
-                          onChange={(e) => onUpdateItemFilename(row.id, e.target.value)}
-                          title={`Original: ${row.originalFilename}`}
-                          className="w-full bg-transparent border border-transparent hover:border-white/10 focus:border-red-500/60 focus:bg-black/50 rounded px-1.5 py-0.5 font-mono text-zinc-200 focus:outline-none"
-                        />
-                        {csvFilename.toLowerCase() !== row.originalFilename.toLowerCase() && (
+                        {usesEmbeddedFilenames ? (
+                          <>
+                            <input
+                              type="text"
+                              value={csvFilename}
+                              onChange={(e) => onUpdateItemFilename(row.id, e.target.value)}
+                              title={`Original: ${row.originalFilename}`}
+                              className="w-full bg-transparent border border-transparent hover:border-white/10 focus:border-red-500/60 focus:bg-black/50 rounded px-1.5 py-0.5 font-mono text-zinc-200 focus:outline-none"
+                            />
+                            {csvFilename.toLowerCase() !== row.originalFilename.toLowerCase() && (
+                              <div
+                                className="px-1.5 text-[10px] font-mono text-zinc-500 truncate"
+                                title={`Original: ${row.originalFilename}`}
+                              >
+                                orig: {row.originalFilename}
+                              </div>
+                            )}
+                          </>
+                        ) : (
                           <div
-                            className="px-1.5 text-[10px] font-mono text-zinc-500 truncate"
-                            title={`Original: ${row.originalFilename}`}
+                            title="CSV-only mode uses your original uploaded filenames"
+                            className="px-1.5 py-0.5 font-mono text-zinc-200 truncate"
                           >
-                            orig: {row.originalFilename}
+                            {csvFilename}
                           </div>
                         )}
                       </td>
