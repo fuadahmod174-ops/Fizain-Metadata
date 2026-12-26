@@ -1409,6 +1409,31 @@ function buildCleanCsvFilename(
   return `${parts.filter(Boolean).join('_')}.csv`;
 }
 
+const PLATFORM_FOLDER_NAMES: Record<StockPlatformId, string> = {
+  adobe_stock: 'Adobe Stock',
+  shutterstock: 'Shutterstock',
+  istock: 'iStock',
+  getty_images: 'Getty',
+  freepik: 'Freepik',
+  vecteezy: 'Vecteezy',
+  dreamstime: 'Dreamstime',
+  miricanvas: 'MiriCanvas',
+  canva: 'Canva',
+  rf123: '123RF',
+  depositphotos: 'Depositphotos',
+  alamy: 'Alamy',
+  pngtree: 'Pngtree',
+  pikbest: 'Pikbest',
+  pond5: 'Pond5',
+  envato: 'Envato',
+  bigstock: 'Bigstock',
+  others: 'Others',
+};
+
+function getPlatformFolderName(pid: StockPlatformId, info?: StockPlatformInfo): string {
+  return PLATFORM_FOLDER_NAMES[pid] || info?.name?.split('/')[0].trim() || pid;
+}
+
 function buildUniqueMediaTasks(
   items: ExtractedMetadataItem[],
   uniqueFormats: TargetFormat[],
@@ -1445,26 +1470,28 @@ function buildUniqueMediaTasks(
     for (const pid of uniquePlatformIds) {
       const info = platformCatalog.find((p) => p.id === pid);
       const suffix = info?.fileSuffix ?? pid;
+      const platformFolder = getPlatformFolderName(pid, info);
       const filename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, false);
-      const csvKey = `::${filename.toLowerCase()}`;
+      const csvKey = `${platformFolder.toLowerCase()}::${filename.toLowerCase()}`;
       if (!writtenCsvKeys.has(csvKey)) {
         writtenCsvKeys.add(csvKey);
         const content = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, false);
-        csvFiles.push({ filename, content });
+        csvFiles.push({ filename, content, subfolder: platformFolder });
       }
 
       // When EXIF embedding renames files, also provide matching CSVs with the original
-      // uploaded filenames so direct uploads without EXIF files are accepted immediately.
+      // uploaded filenames inside a short /orig subfolder of that platform.
       if (includeOriginalFilenameCsvs && hasAnyStoredMedia && hasRenamedRows) {
+        const origSubfolder = `${platformFolder}/orig`;
         const origFilename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, true);
-        const origKey = `original_filenames_csv::${origFilename.toLowerCase()}`;
+        const origKey = `${origSubfolder.toLowerCase()}::${origFilename.toLowerCase()}`;
         if (!writtenCsvKeys.has(origKey)) {
           writtenCsvKeys.add(origKey);
           const origContent = buildPlatformCsvFromPrecomputed(pid, precomputed, mediaMode, true);
           csvFiles.push({
             filename: origFilename,
             content: origContent,
-            subfolder: 'original_filenames_csv',
+            subfolder: origSubfolder,
           });
         }
       }
@@ -1601,20 +1628,21 @@ export async function downloadSelectedPlatformCsvs(
     includeOriginalFilenameCsvs
   );
 
-  // Put ALL CSVs (and embedded media when EXIF is enabled) inside ONE single ZIP folder.
+  // Place each platform's CSV formats in its own short folder directly at the ZIP root
+  // (no extra wrapper folder) so "Extract Here" immediately reveals each platform folder.
   const zip = new JSZip();
-  const singleFolder = zip.folder(safeBase) || zip;
   for (const csv of csvFiles) {
     if (csv.subfolder) {
-      const sub = singleFolder.folder(csv.subfolder) || singleFolder;
+      const sub = zip.folder(csv.subfolder) || zip;
       sub.file(csv.filename, csv.content);
     } else {
-      singleFolder.file(csv.filename, csv.content);
+      zip.file(csv.filename, csv.content);
     }
   }
 
   let totalEmbedded = 0;
   let completedTasks = 0;
+  const mediaFolder = mediaTasks.length > 0 ? zip.folder('Media') || zip : null;
 
   // Process media in bounded parallel waves so packaging stays fast without spiking memory
   const WAVE_SIZE = mediaMode === 'video' ? 6 : 20;
@@ -1628,8 +1656,8 @@ export async function downloadSelectedPlatformCsvs(
     );
 
     for (const { task, blob } of prepared) {
-      if (blob) {
-        singleFolder.file(task.mediaFilename, blob);
+      if (blob && mediaFolder) {
+        mediaFolder.file(task.mediaFilename, blob);
         totalEmbedded++;
       }
 

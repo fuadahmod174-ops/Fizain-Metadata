@@ -663,7 +663,7 @@ export function FolderExportSection({
                     .map((f) => (f === 'original' ? 'Jpg/Jpeg' : f))
                     .join(', ')}).`
                 : targetFormats[0] === 'original'
-                  ? 'Uses Jpg/Jpeg (names CSV with _jpeg), saves 1 single ZIP for 2h, and includes original-name CSVs in original_filenames_csv/.'
+                  ? 'Groups CSVs into short platform folders (e.g. Adobe Stock/, Shutterstock/) with no extra wrapper folder, plus orig/ CSVs.'
                   : `Converts CSV and embedded image filenames to .${targetFormats[0]} inside one single ZIP folder.`}
           </p>
         </div>

@@ -671,7 +671,7 @@ export function VideoExportSection({
                     .map((f) => (f === 'original' ? 'original' : f))
                     .join(', ')}).`
                 : targetFormats[0] === 'original'
-                  ? 'Keeps each video’s original extension, saves 1 single ZIP for 2h, and includes original-name CSVs in original_filenames_csv/.'
+                  ? 'Groups CSVs into short platform folders (e.g. Adobe Stock/, Shutterstock/) with no extra wrapper folder, plus orig/ CSVs.'
                   : `Rewrites CSV and bundled video filenames to .${targetFormats[0]} inside one single ZIP folder.`}
           </p>
         </div>
