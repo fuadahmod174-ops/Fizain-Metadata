@@ -114,6 +114,7 @@ import { VideoExportSection, VIDEO_FORMAT_OPTIONS } from './components/VideoExpo
 import { DashboardSection } from './components/DashboardSection';
 import { SavedFilesSection } from './components/SavedFilesSection';
 import { PrivacyPolicyPage, TermsOfServicePage } from './components/LegalPages';
+import { ApiQuotaWarningToast } from './components/ApiQuotaWarning';
 
 const KEYS_STORAGE_PREFIX = 'fizainmetadata_keys_v1_';
 const LEGACY_KEYS_STORAGE_PREFIX = 'crimsonstock_keys_v1_';
@@ -963,20 +964,39 @@ function WorkspaceApp() {
     }
   }, [user?.uid]);
 
+  const hasLowOrCoolingApiKey = connectedKeys.some(
+    (k) => k.enabled && (k.status === 'cooldown' || k.status === 'exhausted')
+  );
+
   useEffect(() => {
-    if (savedExports.length === 0) return;
+    if (savedExports.length === 0 && !hasLowOrCoolingApiKey) return;
     const id = window.setInterval(() => {
       const now = Date.now();
       setNowMs(now);
-      const expired = savedExports.filter((item) => item.expiresAt <= now);
-      if (expired.length > 0) {
-        for (const exp of expired) {
-          void deleteSavedExportFromR2(exp, user?.uid).then((next) => setSavedExports(next));
+      if (savedExports.length > 0) {
+        const expired = savedExports.filter((item) => item.expiresAt <= now);
+        if (expired.length > 0) {
+          for (const exp of expired) {
+            void deleteSavedExportFromR2(exp, user?.uid).then((next) => setSavedExports(next));
+          }
         }
+      }
+      if (hasLowOrCoolingApiKey) {
+        setConnectedKeys((prev) => {
+          let changed = false;
+          const next = prev.map((k) => {
+            if (k.status === 'cooldown' && k.cooldownUntil && k.cooldownUntil <= now) {
+              changed = true;
+              return { ...k, status: 'ready' as const, cooldownUntil: 0, lastError: undefined };
+            }
+            return k;
+          });
+          return changed ? next : prev;
+        });
       }
     }, 1000);
     return () => clearInterval(id);
-  }, [savedExports, user?.uid]);
+  }, [savedExports, hasLowOrCoolingApiKey, user?.uid]);
 
   const resetModeWorkspaceUI = useCallback(
     (mode: WorkspaceMode) => {
@@ -3092,15 +3112,6 @@ function WorkspaceApp() {
                       </p>
                     </div>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleDirectGoogleLogin()}
-                    className="btn-3d-red px-4 py-2.5 rounded-xl text-xs font-bold text-white inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
-                  >
-                    <LogIn className="w-3.5 h-3.5" />
-                    <span>Start Free with Google</span>
-                  </button>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-3 border-t border-white/[0.06] text-[11px]">
@@ -3133,6 +3144,7 @@ function WorkspaceApp() {
               connectedKeys={connectedKeys}
               hasServerGeminiKey={hasServerGeminiKey}
               useServerFallback={useServerFallback}
+              nowMs={nowMs}
               onRequireAuth={() => void handleDirectGoogleLogin()}
               onToggleServerFallback={setUseServerFallback}
               onAddKey={handleAddKey}
@@ -3418,6 +3430,7 @@ function WorkspaceApp() {
           </nav>
         </div>
       </footer>
+      <ApiQuotaWarningToast keys={connectedKeys} nowMs={nowMs} />
     </div>
   );
 }
