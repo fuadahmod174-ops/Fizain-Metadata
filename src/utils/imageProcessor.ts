@@ -550,26 +550,26 @@ async function decodeFileToPreviewUncached(file: File): Promise<EncodedPreviewRe
       // Hardware/native downscaled decode skips allocating huge multi-MB full-res bitmaps in RAM!
       bitmap = STANDARD_RASTER_EXTS.has(ext)
         ? await createImageBitmap(file, {
-            resizeWidth: 384,
+            resizeWidth: 288,
             resizeQuality: 'low',
           }).catch(() => createImageBitmap(file))
         : await createImageBitmap(file);
       source = bitmap;
-      srcW = bitmap.width || 384;
-      srcH = bitmap.height || 384;
+      srcW = bitmap.width || 288;
+      srcH = bitmap.height || 288;
     } catch {
       imgEl = await loadImageElement(file, file.name);
       source = imgEl;
-      srcW = imgEl.naturalWidth || imgEl.width || 384;
-      srcH = imgEl.naturalHeight || imgEl.height || 384;
+      srcW = imgEl.naturalWidth || imgEl.width || 288;
+      srcH = imgEl.naturalHeight || imgEl.height || 288;
     }
 
-    const base64 = await encodeNormalizedJpegFast(source, srcW, srcH, 384, 0.54);
+    const base64 = await encodeNormalizedJpegFast(source, srcW, srcH, 288, 0.48);
     if (base64.length > 0 && base64.length <= MAX_BASE64_CHARS) {
       return { base64, mimeType: 'image/jpeg', previewSource: 'native' };
     }
 
-    const compactBase64 = await encodeNormalizedJpegFast(source, srcW, srcH, 320, 0.44);
+    const compactBase64 = await encodeNormalizedJpegFast(source, srcW, srcH, 256, 0.4);
     if (compactBase64.length > 0) {
       return { base64: compactBase64, mimeType: 'image/jpeg', previewSource: 'native' };
     }
@@ -648,22 +648,25 @@ export function prewarmImagePreviewsInBrowserMemory(
   const files = items
     .map((item) => item.file)
     .filter((f): f is File => Boolean(f && f.size > 0))
-    .slice(0, options?.maxItems ?? 300);
+    .slice(0, options?.maxItems ?? 1000);
 
   if (files.length === 0) return;
 
   let cursor = 0;
-  const workerCount = Math.min(4, files.length);
+  const workerCount = Math.min(8, files.length);
 
   const runWorker = async () => {
+    let processed = 0;
     while (!options?.shouldAbort?.()) {
       const idx = cursor++;
       if (idx >= files.length) break;
       const file = files[idx];
       if (getCachedPreview(file)) continue;
       await compressImageForAI(file).catch(() => undefined);
-      // Yield briefly to keep UI silky-smooth during background warming
-      await new Promise<void>((r) => setTimeout(r, 0));
+      processed += 1;
+      if (processed % 16 === 0) {
+        await new Promise<void>((r) => setTimeout(r, 0));
+      }
     }
   };
 

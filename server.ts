@@ -74,6 +74,50 @@ const GEMINI_FALLBACK_MODELS = [
   'gemini-4-hydrogen',
 ];
 
+const deadGeminiModels = new Map<string, number>();
+const coolingGeminiKeyModels = new Map<string, number>();
+
+function getGeminiKeyFingerprint(apiKey: string): string {
+  return apiKey.slice(-10);
+}
+
+function getOrderedGeminiCandidates(preferred: string, apiKey: string): string[] {
+  const now = Date.now();
+  const base = Array.from(new Set([preferred, ...GEMINI_FALLBACK_MODELS]));
+  const fp = getGeminiKeyFingerprint(apiKey);
+  const alive = base.filter((m) => (deadGeminiModels.get(m) ?? 0) <= now);
+  const pool = alive.length > 0 ? alive : base;
+  const ready = pool.filter((m) => (coolingGeminiKeyModels.get(`${fp}:${m}`) ?? 0) <= now);
+  return ready.length > 0 ? ready : pool;
+}
+
+function recordGeminiModelFailure(model: string, apiKey: string, errMsg: string): void {
+  const now = Date.now();
+  if (/\b404\b|not found|does not exist|unsupported model/i.test(errMsg)) {
+    deadGeminiModels.set(model, now + 30 * 60 * 1000);
+    return;
+  }
+  if (/\b429\b|RESOURCE_EXHAUSTED|\b503\b|overloaded|unavailable/i.test(errMsg)) {
+    coolingGeminiKeyModels.set(`${getGeminiKeyFingerprint(apiKey)}:${model}`, now + 20_000);
+  }
+}
+
+function withServerTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timeout (${Math.round(ms / 1000)}s)`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 const UA_HEADER = { 'User-Agent': 'FizainMetadata/1.0' };
 
 function parseRetryAfterMs(headers: Headers): number | undefined {
@@ -379,55 +423,61 @@ app.post('/api/extract', async (req, res) => {
         modelId === 'gemini-2.5-flash'
           ? modelId
           : 'gemini-3.5-flash-lite';
-      const candidates = Array.from(new Set([preferred, ...GEMINI_FALLBACK_MODELS]));
+      const candidates = getOrderedGeminiCandidates(preferred, effectiveKey);
 
       let lastErr: unknown = null;
       for (const candidateModel of candidates) {
         try {
-          const response = await ai.models.generateContent({
-            model: candidateModel,
-            contents: {
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/jpeg',
-                    data: imageBase64,
+          const response = await withServerTimeout(
+            ai.models.generateContent({
+              model: candidateModel,
+              contents: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/jpeg',
+                      data: imageBase64,
+                    },
                   },
-                },
-                { text: userPrompt },
-              ],
-            },
-            config: {
-              systemInstruction: activeSystemPrompt,
-              responseMimeType: 'application/json',
-              maxOutputTokens: 700,
-              temperature: 0.2,
-              ...(candidateModel.startsWith('gemini-2.5-')
-                ? { thinkingConfig: { thinkingBudget: 0 } }
-                : {}),
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING, description: 'Commercial stock title (50-150 chars)' },
-                  description: { type: Type.STRING, description: 'Detailed commercial stock description' },
-                  tags: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                    description: '30 to 45 relevant lowercase stock keywords',
-                  },
-                  contentType: {
-                    type: Type.STRING,
-                    description: isVideoMedia
-                      ? 'One of Video, Animation, or 3D Render'
-                      : 'One of Photo, Illustration, Vector, or 3D Render',
-                  },
-                  category: { type: Type.STRING, description: 'Primary stock category' },
-                  category2: { type: Type.STRING, description: 'Distinct secondary stock category' },
-                },
-                required: ['title', 'description', 'tags', 'contentType', 'category'],
+                  { text: userPrompt },
+                ],
               },
-            },
-          });
+              config: {
+                systemInstruction: activeSystemPrompt,
+                responseMimeType: 'application/json',
+                maxOutputTokens: 560,
+                temperature: 0.2,
+                ...(candidateModel.startsWith('gemini-2.5-')
+                  ? { thinkingConfig: { thinkingBudget: 0 } }
+                  : candidateModel === 'gemini-4-hydrogen'
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                    : {}),
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING, description: 'Commercial stock title (40-90 chars)' },
+                    description: { type: Type.STRING, description: 'Concise factual stock description' },
+                    tags: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: '30 relevant lowercase stock keywords',
+                    },
+                    contentType: {
+                      type: Type.STRING,
+                      description: isVideoMedia
+                        ? 'One of Video, Animation, or 3D Render'
+                        : 'One of Photo, Illustration, Vector, or 3D Render',
+                    },
+                    category: { type: Type.STRING, description: 'Primary stock category' },
+                    category2: { type: Type.STRING, description: 'Distinct secondary stock category' },
+                  },
+                  required: ['title', 'description', 'tags', 'contentType', 'category'],
+                },
+              },
+            }),
+            16000,
+            candidateModel
+          );
 
           const text = response.text ?? '';
           const parsed = extractJsonFromText(text);
@@ -441,7 +491,8 @@ app.post('/api/extract', async (req, res) => {
           if (isInvalidKey) {
             throw geminiErr;
           }
-          if (!/\b404\b|not found|\b429\b|RESOURCE_EXHAUSTED|\b500\b|\b502\b|\b503\b/i.test(msg)) {
+          recordGeminiModelFailure(candidateModel, effectiveKey, msg);
+          if (!/\b404\b|not found|\b429\b|RESOURCE_EXHAUSTED|\b500\b|\b502\b|\b503\b|timeout/i.test(msg)) {
             throw geminiErr;
           }
         }
@@ -765,22 +816,10 @@ app.post('/api/extract', async (req, res) => {
   }
 });
 
-const BATCH_SYSTEM_PROMPT = `You are an experienced human microstock contributor writing natural, buyer-ready SEO metadata for Adobe Stock, Shutterstock, iStock, Getty Images, Freepik / Magnific, Vecteezy, Dreamstime, MiriCanvas, Canva, 123RF, Depositphotos, Alamy, Pngtree, Pikbest, Pond5, Envato, and Bigstock.
-You will receive multiple numbered images in order (Index 0, Index 1, ...). Analyze EVERY image independently from its own visual preview and return ONLY strictly valid JSON matching:
-{
-  "items": [
-    {
-      "index": 0,
-      "title": "Natural commercial stock title (40-95 chars, no commas/quotes/hashtags/brands/AI terms)",
-      "description": "Humanized factual description (1-2 short natural sentences, 80-190 chars, no AI cliches, no brands/AI terms)",
-      "tags": ["30 to 45 relevant lowercase commercial stock keywords ordered by importance"],
-      "contentType": "Photo | Illustration | Vector | 3D Render",
-      "category": "One of Abstract, Animals, Architecture, Business, Education, Food & Drink, Health, Holidays, Industrial, Lifestyle, Nature, People, Science, Sports, Technology, Transport, Travel, Backgrounds",
-      "category2": "Distinct secondary category from the same list"
-    }
-  ]
-}
-Strictly exclude trademarked brands, stock site names, file extensions, camera specs, spam terms (free/royalty free/download/watermark/4k/8k), and AI generator terms. Include EVERY provided index exactly once. Return ONLY raw JSON without markdown fences.`;
+const BATCH_SYSTEM_PROMPT = `Write buyer-ready commercial microstock SEO metadata for Adobe Stock, Shutterstock, iStock, Getty, Freepik, Vecteezy, Dreamstime, Canva, 123RF, Depositphotos, Alamy, and Envato.
+You receive numbered images (Index 0, Index 1, ...). Analyze EVERY image independently from its preview and return ONLY valid JSON:
+{"items":[{"index":0,"title":"Natural commercial title 40-85 chars no commas/brands/AI terms","description":"Short factual sentence 70-130 chars no brands/AI terms","tags":["28 to 32 crisp lowercase commercial keywords ordered by relevance"],"contentType":"Photo|Illustration|Vector|3D Render","category":"Abstract|Animals|Architecture|Business|Education|Food & Drink|Health|Holidays|Industrial|Lifestyle|Nature|People|Science|Sports|Technology|Transport|Travel|Backgrounds","category2":"Distinct secondary category"}]}
+No brands, site names, file extensions, camera specs, spam (free/download/4k/8k/watermark), or AI terms. Include EVERY index exactly once.`;
 
 app.post('/api/extract-batch', async (req, res) => {
   try {
@@ -788,7 +827,6 @@ app.post('/api/extract-batch', async (req, res) => {
       providerId,
       modelId,
       apiKey,
-      customBaseUrl,
       customModelName,
       items,
       targetFormat,
@@ -798,7 +836,7 @@ app.post('/api/extract-batch', async (req, res) => {
       return res.status(400).json({ error: 'Missing batch items payload', retryable: false });
     }
 
-    const batchItems = items.slice(0, 6).filter(
+    const batchItems = items.slice(0, 12).filter(
       (it: unknown): it is { index: number; imageBase64: string; mimeType?: string; filename?: string } =>
         Boolean(
           it &&
@@ -867,16 +905,16 @@ app.post('/api/extract-batch', async (req, res) => {
         modelId === 'gemini-2.5-flash'
           ? modelId
           : 'gemini-3.5-flash-lite';
-      const candidates = Array.from(new Set([preferred, ...GEMINI_FALLBACK_MODELS]));
+      const candidates = getOrderedGeminiCandidates(preferred, effectiveKey);
 
       const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
         {
-          text: `Analyze these ${batchItems.length} stock images independently.${formatNote} Return a JSON object with "items" containing one entry per index.`,
+          text: `Analyze these ${batchItems.length} stock images independently.${formatNote} Return JSON {"items":[...]} with every index.`,
         },
       ];
       for (const b of batchItems) {
         const safeName = scrubAiText(String(b.filename || 'image.jpg').replace(/[_]+/g, ' ')) || 'image.jpg';
-        parts.push({ text: `Index ${b.index} — filename hint: "${safeName}"` });
+        parts.push({ text: `Index ${b.index}: "${safeName}"` });
         parts.push({
           inlineData: {
             mimeType: typeof b.mimeType === 'string' && b.mimeType.startsWith('image/') ? b.mimeType : 'image/jpeg',
@@ -888,41 +926,47 @@ app.post('/api/extract-batch', async (req, res) => {
       let lastErr: unknown = null;
       for (const candidateModel of candidates) {
         try {
-          const response = await aiClient.models.generateContent({
-            model: candidateModel,
-            contents: { parts },
-            config: {
-              systemInstruction: BATCH_SYSTEM_PROMPT,
-              responseMimeType: 'application/json',
-              maxOutputTokens: Math.min(4096, 650 * batchItems.length),
-              temperature: 0.2,
-              ...(candidateModel.startsWith('gemini-2.5-')
-                ? { thinkingConfig: { thinkingBudget: 0 } }
-                : {}),
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  items: {
-                    type: Type.ARRAY,
+          const response = await withServerTimeout(
+            aiClient.models.generateContent({
+              model: candidateModel,
+              contents: { parts },
+              config: {
+                systemInstruction: BATCH_SYSTEM_PROMPT,
+                responseMimeType: 'application/json',
+                maxOutputTokens: Math.min(8192, 420 * batchItems.length),
+                temperature: 0.2,
+                ...(candidateModel.startsWith('gemini-2.5-')
+                  ? { thinkingConfig: { thinkingBudget: 0 } }
+                  : candidateModel === 'gemini-4-hydrogen'
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                    : {}),
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
                     items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        index: { type: Type.INTEGER },
-                        title: { type: Type.STRING },
-                        description: { type: Type.STRING },
-                        tags: { type: Type.ARRAY, items: { type: Type.STRING } },
-                        contentType: { type: Type.STRING },
-                        category: { type: Type.STRING },
-                        category2: { type: Type.STRING },
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          index: { type: Type.INTEGER },
+                          title: { type: Type.STRING },
+                          description: { type: Type.STRING },
+                          tags: { type: Type.ARRAY, items: { type: Type.STRING } },
+                          contentType: { type: Type.STRING },
+                          category: { type: Type.STRING },
+                          category2: { type: Type.STRING },
+                        },
+                        required: ['index', 'title', 'description', 'tags', 'contentType', 'category'],
                       },
-                      required: ['index', 'title', 'description', 'tags', 'contentType', 'category'],
                     },
                   },
+                  required: ['items'],
                 },
-                required: ['items'],
               },
-            },
-          });
+            }),
+            24000,
+            candidateModel
+          );
 
           const text = response.text ?? '';
           const parsed = extractJsonFromText(text);
@@ -937,7 +981,8 @@ app.post('/api/extract-batch', async (req, res) => {
           if (/\b401\b|API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
             throw geminiErr;
           }
-          if (!/\b404\b|not found|\b429\b|RESOURCE_EXHAUSTED|\b500\b|\b502\b|\b503\b/i.test(msg)) {
+          recordGeminiModelFailure(candidateModel, effectiveKey, msg);
+          if (!/\b404\b|not found|\b429\b|RESOURCE_EXHAUSTED|\b500\b|\b502\b|\b503\b|timeout/i.test(msg)) {
             throw geminiErr;
           }
         }
@@ -996,7 +1041,7 @@ app.post('/api/extract-batch', async (req, res) => {
         { role: 'system', content: BATCH_SYSTEM_PROMPT },
         { role: 'user', content: userContent },
       ],
-      max_tokens: Math.min(4096, 650 * batchItems.length),
+      max_tokens: Math.min(8192, 420 * batchItems.length),
       temperature: 0.2,
     };
     if (['openai', 'groq', 'mistral', 'github', 'openrouter'].includes(String(providerId))) {

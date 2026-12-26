@@ -158,6 +158,31 @@ export async function saveMediaFileToStorage(
   }
 }
 
+let backgroundUploadsPaused = false;
+const uploadResumeWaiters = new Set<() => void>();
+
+export function setBackgroundUploadsPaused(paused: boolean): void {
+  backgroundUploadsPaused = paused;
+  if (!paused && uploadResumeWaiters.size > 0) {
+    const waiters = Array.from(uploadResumeWaiters);
+    uploadResumeWaiters.clear();
+    for (const resolve of waiters) {
+      resolve();
+    }
+  }
+}
+
+function waitWhileUploadsPaused(shouldAbort?: () => boolean): Promise<void> {
+  if (!backgroundUploadsPaused || shouldAbort?.()) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      uploadResumeWaiters.delete(done);
+      resolve();
+    };
+    uploadResumeWaiters.add(done);
+  });
+}
+
 export function uploadFolderFilesToR2InBackground(params: {
   sessionId: string;
   mode: StoredMediaMode;
@@ -196,6 +221,10 @@ export function uploadFolderFilesToR2InBackground(params: {
   const runner = async () => {
     const worker = async () => {
       while (!shouldAbort?.()) {
+        if (backgroundUploadsPaused) {
+          await waitWhileUploadsPaused(shouldAbort);
+          if (shouldAbort?.()) break;
+        }
         const idx = cursor++;
         if (idx >= items.length) break;
         const item = items[idx];

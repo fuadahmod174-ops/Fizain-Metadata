@@ -2365,6 +2365,14 @@ function WorkspaceApp() {
       );
 
       let latestRetries = baseRetries;
+      let pendingLogBuffer: LogEntry[] = [];
+      const flushLogs = () => {
+        if (pendingLogBuffer.length === 0) return;
+        const batchLogs = pendingLogBuffer;
+        pendingLogBuffer = [];
+        setModeLogs((prev) => [...prev, ...batchLogs].slice(-150));
+      };
+      const logFlushTimer = window.setInterval(flushLogs, 250);
       const startMs = performance.now();
       timerRef.current = window.setInterval(() => {
         setElapsed((performance.now() - startMs) / 1000);
@@ -2383,7 +2391,7 @@ function WorkspaceApp() {
           signal: controller.signal,
           callbacks: {
             onLog: (entry) => {
-              setModeLogs((prev) => [...prev.slice(-149), entry]);
+              pendingLogBuffer.push(entry);
             },
             onItemsBatch: (batch) => {
               setModeResults((prev) => {
@@ -2486,6 +2494,8 @@ function WorkspaceApp() {
         ]);
         showToast(msg);
       } finally {
+        window.clearInterval(logFlushTimer);
+        flushLogs();
         if (timerRef.current) {
           clearInterval(timerRef.current);
           timerRef.current = null;

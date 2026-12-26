@@ -5,9 +5,9 @@ import { compressImageForAI, renderFallbackDescriptorJpeg } from './imageProcess
 import { extractVideoStoryboardForAI } from './videoProcessor';
 import {
   getMediaFileFromStorage,
-  getR2ObjectRef,
   makeMediaStorageId,
-  saveMediaFileToStorage,
+  registerSessionFilePointer,
+  setBackgroundUploadsPaused,
 } from './mediaStorage';
 
 export interface LogEntry {
@@ -113,7 +113,7 @@ export async function runHighSpeedBatch(params: {
   const itemNoun = isVideo ? 'videos' : 'images';
 
   const getDefaultConcurrency = (providerId: string): number => {
-    if (providerId === 'gemini') return 24;
+    if (providerId === 'gemini') return 32;
     if (
       providerId === 'groq' ||
       providerId === 'openrouter' ||
@@ -122,9 +122,9 @@ export async function runHighSpeedBatch(params: {
       providerId === 'together' ||
       providerId === 'sambanova'
     ) {
-      return 16;
+      return 20;
     }
-    return 12;
+    return 14;
   };
 
   const pool: InternalKeyState[] = keys
@@ -153,7 +153,7 @@ export async function runHighSpeedBatch(params: {
       consecutive429s: 0,
       slowStrikes: 0,
       inFlight: 0,
-      maxInFlight: 24,
+      maxInFlight: 32,
       lastCooldownSetAt: 0,
     });
   }
@@ -163,10 +163,19 @@ export async function runHighSpeedBatch(params: {
   }
 
   const concurrency = Math.min(
-    100,
+    160,
     Math.max(1, pool.reduce((sum, k) => sum + k.maxInFlight, 0))
   );
-  const BATCH_GROUP_SIZE = 5;
+  const hasGeminiRoute = pool.some((k) => k.providerId === 'gemini');
+  const getTargetBatchSize = (queueLen: number): number => {
+    if (hasGeminiRoute) {
+      if (queueLen >= 40) return 10;
+      if (queueLen >= 12) return 6;
+      return Math.min(4, queueLen);
+    }
+    if (queueLen >= 12) return 6;
+    return Math.min(3, queueLen);
+  };
   const noBatchKeyIds = new Set<string>(
     pool.filter((k) => String(k.providerId) === 'custom').map((k) => k.id)
   );
@@ -183,14 +192,13 @@ export async function runHighSpeedBatch(params: {
   let lastExhaustedReason = '';
   let lastCooldownLogAt = 0;
   let lastOfflineLogAt = 0;
+  const initialBatchSize = !isVideo && canUseBatchForAnyReadyKey() ? getTargetBatchSize(files.length) : 1;
   const batchModeLabel =
-    !isVideo && canUseBatchForAnyReadyKey()
-      ? ` · ${BATCH_GROUP_SIZE} images/request`
-      : '';
+    initialBatchSize > 1 ? ` · up to ${initialBatchSize} images/request` : '';
   callbacks.onLog(
     makeLog(
       'info',
-      `Batch started: ${files.length} ${itemNoun} · ${pool.length} active route(s) · ${concurrency} worker${concurrency > 1 ? 's' : ''}${batchModeLabel}`
+      `Batch started: ${files.length} ${itemNoun} · ${pool.length} active route(s) · ${concurrency} workers${batchModeLabel}`
     )
   );
 
@@ -201,7 +209,6 @@ export async function runHighSpeedBatch(params: {
   const failedFiles: FailedBatchFile[] = [];
   const completedFileIndices = new Set<number>();
   const permanentDecodeFailedIndices = new Set<number>();
-  const savedStorageIndices = new Set<number>();
   const errorAttemptsByIdx = new Array<number>(files.length).fill(0);
   const rateLimitWaitsByIdx = new Array<number>(files.length).fill(0);
   const lastErrorByIdx = new Array<string>(files.length).fill('Extraction failed');
@@ -277,7 +284,7 @@ export async function runHighSpeedBatch(params: {
 
   // Aggressive look-ahead preview cache so API workers pull decoded previews straight from browser RAM
   const compressedCache = new Map<number, Promise<PreparedVisualPayload>>();
-  const prefetchAhead = Math.min(100, Math.max(30, concurrency * 4));
+  const prefetchAhead = Math.min(200, Math.max(40, concurrency * 4));
   const ensurePrefetched = (idx: number) => {
     if (idx < 0 || idx >= files.length || signal.aborted || fatalAuthStop) return;
     if (!compressedCache.has(idx)) {
@@ -296,7 +303,7 @@ export async function runHighSpeedBatch(params: {
       callbacks.onItemsBatch(batch);
     }
   };
-  const flushTimer = window.setInterval(flushPendingItems, 80);
+  const flushTimer = window.setInterval(flushPendingItems, 200);
 
   const hasFasterReadyRoute = (excludeKeyId: string, thresholdMs = 4500): boolean => {
     const now = Date.now();
@@ -393,7 +400,8 @@ export async function runHighSpeedBatch(params: {
     metadata: ExtractedMetaFields,
     modelUsed: string,
     elapsedMs: number,
-    slowSwitches: number
+    slowSwitches: number,
+    suppressLog = false
   ): void => {
     if (completedFileIndices.has(pItem.fileIdx)) return;
     const totalTries =
@@ -424,19 +432,21 @@ export async function runHighSpeedBatch(params: {
     indexedResults.push({ idx: pItem.fileIdx, item });
     pendingItems.push(item);
     completed++;
-    callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
-    const previewNote =
-      pItem.compressed.previewSource && pItem.compressed.previewSource !== 'native'
-        ? ` · ${pItem.compressed.previewSource} preview`
-        : '';
-    callbacks.onLog(
-      makeLog(
-        'success',
-        `[${completed}/${files.length}] ${pItem.entryName}${previewNote} via ${item.modelUsed} (${(
-          elapsedMs / 1000
-        ).toFixed(1)}s)${totalTries > 1 ? ` · recovered` : ''}`
-      )
-    );
+    if (!suppressLog) {
+      callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+      const previewNote =
+        pItem.compressed.previewSource && pItem.compressed.previewSource !== 'native'
+          ? ` · ${pItem.compressed.previewSource} preview`
+          : '';
+      callbacks.onLog(
+        makeLog(
+          'success',
+          `[${completed}/${files.length}] ${pItem.entryName}${previewNote} via ${item.modelUsed} (${(
+            elapsedMs / 1000
+          ).toFixed(1)}s)${totalTries > 1 ? ` · recovered` : ''}`
+        )
+      );
+    }
   };
 
   const handleKeySuccess = (
@@ -447,8 +457,8 @@ export async function runHighSpeedBatch(params: {
     activeKey.consecutive429s = 0;
     activeKey.requestsSucceeded += countIncrement;
     const targetMax = getDefaultConcurrency(activeKey.providerId);
-    if (activeKey.requestsSucceeded % 8 === 0 && activeKey.maxInFlight < targetMax) {
-      activeKey.maxInFlight += 1;
+    if (activeKey.maxInFlight < targetMax) {
+      activeKey.maxInFlight = Math.min(targetMax, activeKey.maxInFlight + 2);
     }
     const perItemLatency = Math.round(elapsedMs / Math.max(1, countIncrement));
     activeKey.avgLatencyMs =
@@ -616,13 +626,9 @@ export async function runHighSpeedBatch(params: {
     const mediaStorageId = getEntryStorageId(entry, fileIdx);
     const localFile = entry instanceof File ? entry : entry.file;
 
-    // Keep R2 upload running in parallel without blocking AI extraction speed
-    if (!(savedStorageIndices.has(fileIdx) || getR2ObjectRef(mediaStorageId) || !localFile)) {
-      void saveMediaFileToStorage(mediaStorageId, mediaType, localFile)
-        .then(() => {
-          savedStorageIndices.add(fileIdx);
-        })
-        .catch(() => undefined);
+    // Register local File handle synchronously (0 network bytes) — background R2 uploads resume after AI batch finishes
+    if (localFile) {
+      registerSessionFilePointer(mediaStorageId, mediaType, localFile);
     }
 
     let compressed: PreparedVisualPayload | null = null;
@@ -1073,7 +1079,7 @@ export async function runHighSpeedBatch(params: {
           continue;
         }
 
-        // Record every returned item immediately and keep any missed indices for single-item fallback
+        // Record every returned item immediately with a single aggregated log line per batch
         const itemByIdx = new Map<number, PreparedGroupItem>(
           remaining.map((it) => [it.fileIdx, it])
         );
@@ -1082,13 +1088,22 @@ export async function runHighSpeedBatch(params: {
         for (const r of payload.results) {
           const target = itemByIdx.get(r.index);
           if (target && r.metadata) {
-            recordCompletedItem(target, r.metadata, modelUsed, elapsedMs, slowSwitches);
+            recordCompletedItem(target, r.metadata, modelUsed, elapsedMs, slowSwitches, true);
             matchedCount++;
           }
         }
 
         if (matchedCount > 0) {
           handleKeySuccess(activeKey, elapsedMs, matchedCount);
+          callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+          callbacks.onLog(
+            makeLog(
+              'success',
+              `[${completed}/${files.length}] Batch of ${matchedCount} images via ${modelUsed} (${(
+                elapsedMs / 1000
+              ).toFixed(1)}s)`
+            )
+          );
         }
 
         remaining = remaining.filter((it) => !completedFileIndices.has(it.fileIdx));
@@ -1156,14 +1171,19 @@ export async function runHighSpeedBatch(params: {
     }
   };
 
+  // Pause background R2 uploads while AI batch runs so extraction gets 100% of upload bandwidth & HTTP sockets
+  setBackgroundUploadsPaused(true);
   try {
     while (!signal.aborted && !fatalAuthStop && pendingQueue.length > 0) {
       const currentPassQueue = pendingQueue;
       pendingQueue = [];
       retryQueue = [];
 
-      // Use micro-batches of 5 images on the initial pass; isolate single items on retry passes
-      const groupSize = !isVideo && retryPass === 0 && canUseBatchForAnyReadyKey() ? BATCH_GROUP_SIZE : 1;
+      // Dynamic micro-batching: up to 10 images/request on Gemini, 6 on other providers; single-item on retry passes
+      const groupSize =
+        !isVideo && retryPass === 0 && canUseBatchForAnyReadyKey()
+          ? getTargetBatchSize(currentPassQueue.length)
+          : 1;
       const groups: number[][] = [];
       for (let i = 0; i < currentPassQueue.length; i += groupSize) {
         groups.push(currentPassQueue.slice(i, i + groupSize));
@@ -1180,7 +1200,7 @@ export async function runHighSpeedBatch(params: {
           const cursor = groupCursor++;
           if (cursor >= groups.length) break;
           const group = groups[cursor];
-          const prefetchStart = (cursor + 1) * groupSize + prefetchAhead - groupSize;
+          const prefetchStart = cursor * groupSize + prefetchAhead;
           const prefetchIndices =
             prefetchStart >= 0 && prefetchStart < currentPassQueue.length
               ? currentPassQueue.slice(prefetchStart, prefetchStart + groupSize)
@@ -1213,6 +1233,7 @@ export async function runHighSpeedBatch(params: {
       }
     }
   } finally {
+    setBackgroundUploadsPaused(false);
     compressedCache.clear();
     window.clearInterval(flushTimer);
     flushPendingItems();
