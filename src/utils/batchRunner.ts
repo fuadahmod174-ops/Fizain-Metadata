@@ -113,7 +113,7 @@ export async function runHighSpeedBatch(params: {
   const itemNoun = isVideo ? 'videos' : 'images';
 
   const getDefaultConcurrency = (providerId: string): number => {
-    if (providerId === 'gemini') return 16;
+    if (providerId === 'gemini') return 24;
     if (
       providerId === 'groq' ||
       providerId === 'openrouter' ||
@@ -122,9 +122,9 @@ export async function runHighSpeedBatch(params: {
       providerId === 'together' ||
       providerId === 'sambanova'
     ) {
-      return 10;
+      return 16;
     }
-    return 8;
+    return 12;
   };
 
   const pool: InternalKeyState[] = keys
@@ -153,7 +153,7 @@ export async function runHighSpeedBatch(params: {
       consecutive429s: 0,
       slowStrikes: 0,
       inFlight: 0,
-      maxInFlight: 16,
+      maxInFlight: 24,
       lastCooldownSetAt: 0,
     });
   }
@@ -163,16 +163,34 @@ export async function runHighSpeedBatch(params: {
   }
 
   const concurrency = Math.min(
-    80,
+    100,
     Math.max(1, pool.reduce((sum, k) => sum + k.maxInFlight, 0))
   );
+  const BATCH_GROUP_SIZE = 5;
+  const noBatchKeyIds = new Set<string>(
+    pool.filter((k) => String(k.providerId) === 'custom').map((k) => k.id)
+  );
+  const canUseBatchForAnyReadyKey = (): boolean => {
+    const now = Date.now();
+    return pool.some(
+      (k) =>
+        !noBatchKeyIds.has(k.id) &&
+        k.status !== 'exhausted' &&
+        (!k.cooldownUntil || k.cooldownUntil <= now)
+    );
+  };
+
   let lastExhaustedReason = '';
   let lastCooldownLogAt = 0;
   let lastOfflineLogAt = 0;
+  const batchModeLabel =
+    !isVideo && canUseBatchForAnyReadyKey()
+      ? ` · ${BATCH_GROUP_SIZE} images/request`
+      : '';
   callbacks.onLog(
     makeLog(
       'info',
-      `Batch started: ${files.length} ${itemNoun} · ${pool.length} active route(s) · ${concurrency} worker${concurrency > 1 ? 's' : ''} (auto-retry enabled until all files finish)`
+      `Batch started: ${files.length} ${itemNoun} · ${pool.length} active route(s) · ${concurrency} worker${concurrency > 1 ? 's' : ''}${batchModeLabel}`
     )
   );
 
@@ -218,6 +236,19 @@ export async function runHighSpeedBatch(params: {
     height?: number;
   };
 
+  type PreparedGroupItem = {
+    fileIdx: number;
+    entry: BatchInputFile;
+    entryName: string;
+    mediaStorageId: string;
+    compressed: PreparedVisualPayload;
+  };
+
+  type ExtractedMetaFields = Omit<
+    ExtractedMetadataItem,
+    'id' | 'originalFilename' | 'modelUsed' | 'attempts'
+  >;
+
   const getEntryName = (entry: BatchInputFile): string =>
     entry instanceof File ? entry.name : entry.name;
 
@@ -246,7 +277,7 @@ export async function runHighSpeedBatch(params: {
 
   // Aggressive look-ahead preview cache so API workers pull decoded previews straight from browser RAM
   const compressedCache = new Map<number, Promise<PreparedVisualPayload>>();
-  const prefetchAhead = Math.min(48, Math.max(16, concurrency * 2));
+  const prefetchAhead = Math.min(100, Math.max(30, concurrency * 4));
   const ensurePrefetched = (idx: number) => {
     if (idx < 0 || idx >= files.length || signal.aborted || fatalAuthStop) return;
     if (!compressedCache.has(idx)) {
@@ -341,7 +372,7 @@ export async function runHighSpeedBatch(params: {
     }
 
     if (hasReadyAtCapacity) {
-      return { key: null, waitMs: 60, busyWait: true };
+      return { key: null, waitMs: 50, busyWait: true };
     }
 
     const cooling = pool
@@ -357,35 +388,242 @@ export async function runHighSpeedBatch(params: {
     return { key: soonest, waitMs };
   };
 
-  let pendingQueue: number[] = Array.from({ length: files.length }, (_, idx) => idx);
-  let retryQueue: number[] = [];
-  let retryPass = 0;
+  const recordCompletedItem = (
+    pItem: PreparedGroupItem,
+    metadata: ExtractedMetaFields,
+    modelUsed: string,
+    elapsedMs: number,
+    slowSwitches: number
+  ): void => {
+    if (completedFileIndices.has(pItem.fileIdx)) return;
+    const totalTries =
+      errorAttemptsByIdx[pItem.fileIdx] +
+      rateLimitWaitsByIdx[pItem.fileIdx] +
+      slowSwitches +
+      1;
+    const generatedFilename = allocateUniqueGeneratedFilename(
+      metadata.title,
+      pItem.entryName
+    );
+    const item: ExtractedMetadataItem = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      originalFilename: pItem.entryName,
+      customFilename: generatedFilename,
+      mediaStorageId: pItem.mediaStorageId,
+      title: metadata.title,
+      description: metadata.description,
+      tags: metadata.tags,
+      contentType: metadata.contentType,
+      category: metadata.category,
+      category2: metadata.category2,
+      modelUsed,
+      attempts: totalTries,
+    };
 
-  const processSingleFile = async (
-    entry: BatchInputFile,
-    fileIdx: number,
-    nextPrefetchIdx: number | undefined
-  ): Promise<void> => {
+    completedFileIndices.add(pItem.fileIdx);
+    indexedResults.push({ idx: pItem.fileIdx, item });
+    pendingItems.push(item);
+    completed++;
+    callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+    const previewNote =
+      pItem.compressed.previewSource && pItem.compressed.previewSource !== 'native'
+        ? ` · ${pItem.compressed.previewSource} preview`
+        : '';
+    callbacks.onLog(
+      makeLog(
+        'success',
+        `[${completed}/${files.length}] ${pItem.entryName}${previewNote} via ${item.modelUsed} (${(
+          elapsedMs / 1000
+        ).toFixed(1)}s)${totalTries > 1 ? ` · recovered` : ''}`
+      )
+    );
+  };
+
+  const handleKeySuccess = (
+    activeKey: InternalKeyState,
+    elapsedMs: number,
+    countIncrement: number
+  ): void => {
+    activeKey.consecutive429s = 0;
+    activeKey.requestsSucceeded += countIncrement;
+    const targetMax = getDefaultConcurrency(activeKey.providerId);
+    if (activeKey.requestsSucceeded % 8 === 0 && activeKey.maxInFlight < targetMax) {
+      activeKey.maxInFlight += 1;
+    }
+    const perItemLatency = Math.round(elapsedMs / Math.max(1, countIncrement));
+    activeKey.avgLatencyMs =
+      activeKey.avgLatencyMs === undefined
+        ? perItemLatency
+        : Math.round(activeKey.avgLatencyMs * 0.65 + perItemLatency * 0.35);
+
+    const fastestPeer = getFastestReadyLatency(activeKey.id);
+    if (fastestPeer !== null && fastestPeer < 3500 && perItemLatency > 7000) {
+      activeKey.slowStrikes += 1;
+      if (activeKey.slowStrikes >= 2) {
+        activeKey.status = 'cooldown';
+        activeKey.cooldownUntil = Date.now() + 45000;
+        callbacks.onKeyStatusChange(activeKey.id, {
+          status: 'cooldown',
+          cooldownUntil: activeKey.cooldownUntil,
+          avgLatencyMs: activeKey.avgLatencyMs,
+          requestsSucceeded: activeKey.requestsSucceeded,
+          lastError: 'Slow model — shifted to faster route',
+        });
+        callbacks.onLog(
+          makeLog(
+            'warn',
+            `${activeKey.label} is slow (${(perItemLatency / 1000).toFixed(
+              1
+            )}s/img) — shifting traffic to faster models`
+          )
+        );
+        return;
+      }
+    } else {
+      activeKey.slowStrikes = 0;
+    }
+    callbacks.onKeyStatusChange(activeKey.id, {
+      status: 'ready',
+      cooldownUntil: 0,
+      avgLatencyMs: activeKey.avgLatencyMs,
+      requestsSucceeded: activeKey.requestsSucceeded,
+      lastError: undefined,
+    });
+  };
+
+  type KeyErrorAction = 'continue' | 'backoff_or_requeue';
+  const handleKeyHttpError = (
+    activeKey: InternalKeyState,
+    status: number,
+    payload: {
+      error?: string;
+      rateLimited?: boolean;
+      quotaExhausted?: boolean;
+      authError?: boolean;
+      retryAfterMs?: number;
+    },
+    rawText: string,
+    elapsedMs: number,
+    targetItems: PreparedGroupItem[],
+    label: string
+  ): { action: KeyErrorAction; errMsg: string } => {
+    totalRetries++;
+    const errMsg = payload.error || rawText.slice(0, 180) || `HTTP ${status}`;
+    for (const it of targetItems) {
+      lastErrorByIdx[it.fileIdx] = errMsg;
+    }
+
+    if (payload.authError || status === 401) {
+      activeKey.status = 'exhausted';
+      activeKey.lastError = errMsg;
+      lastExhaustedReason = `${activeKey.label}: ${errMsg}`;
+      callbacks.onKeyStatusChange(activeKey.id, {
+        status: 'exhausted',
+        lastError: errMsg,
+      });
+      callbacks.onLog(
+        makeLog(
+          'warn',
+          `Key "${activeKey.label}" failed auth (${status}): ${errMsg.slice(0, 120)}`
+        )
+      );
+      callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+      return { action: 'continue', errMsg };
+    }
+
+    if (payload.quotaExhausted || status === 402) {
+      activeKey.status = 'exhausted';
+      activeKey.lastError = errMsg;
+      lastExhaustedReason = `${activeKey.label}: ${errMsg}`;
+      callbacks.onKeyStatusChange(activeKey.id, {
+        status: 'exhausted',
+        lastError: errMsg,
+      });
+      callbacks.onLog(
+        makeLog(
+          'error',
+          `${activeKey.label} has no quota/credits: ${errMsg.slice(0, 140)}`
+        )
+      );
+      callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+      return { action: 'continue', errMsg };
+    }
+
+    if (payload.rateLimited || status === 429) {
+      for (const it of targetItems) {
+        rateLimitWaitsByIdx[it.fileIdx] += 1;
+      }
+      const now = Date.now();
+      // Avoid triple-escalating consecutive429s when multiple in-flight requests from the same burst fail together
+      if (now - activeKey.lastCooldownSetAt > 2500) {
+        activeKey.consecutive429s = Math.min(4, activeKey.consecutive429s + 1);
+        activeKey.lastCooldownSetAt = now;
+      }
+      // Smoothly scale down concurrency on rate limit without permanently crippling throughput
+      activeKey.maxInFlight =
+        activeKey.consecutive429s >= 3
+          ? 1
+          : Math.max(2, Math.floor(activeKey.maxInFlight * 0.6));
+      const computedCooldown =
+        payload.retryAfterMs ||
+        Math.min(60000, 6000 * Math.pow(1.75, Math.max(0, activeKey.consecutive429s - 1)));
+
+      activeKey.status = 'cooldown';
+      activeKey.cooldownUntil = Math.max(activeKey.cooldownUntil || 0, now + computedCooldown);
+      callbacks.onKeyStatusChange(activeKey.id, {
+        status: 'cooldown',
+        cooldownUntil: activeKey.cooldownUntil,
+        lastError: errMsg,
+      });
+
+      if (hasFasterReadyRoute(activeKey.id, 60000)) {
+        callbacks.onLog(
+          makeLog(
+            'warn',
+            `${activeKey.label} rate-limited on ${label} — switching to faster available model`
+          )
+        );
+      } else if (now - lastCooldownLogAt > 2000) {
+        lastCooldownLogAt = now;
+        callbacks.onLog(
+          makeLog(
+            'warn',
+            `${activeKey.label} rate-limited (${errMsg.slice(0, 90)}) — pausing ${Math.round(
+              computedCooldown / 1000
+            )}s before auto-retry`
+          )
+        );
+      }
+
+      callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+      return { action: 'continue', errMsg };
+    }
+
+    for (const it of targetItems) {
+      errorAttemptsByIdx[it.fileIdx] += 1;
+    }
+    // Penalize latency if error took a long time so faster routes take priority
+    activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, elapsedMs + 4000);
+    return { action: 'backoff_or_requeue', errMsg };
+  };
+
+  const prepareGroupItem = async (fileIdx: number): Promise<PreparedGroupItem | null> => {
     if (completedFileIndices.has(fileIdx) || permanentDecodeFailedIndices.has(fileIdx)) {
-      return;
+      return null;
     }
-
-    if (nextPrefetchIdx !== undefined) {
-      ensurePrefetched(nextPrefetchIdx);
-    }
-
+    const entry = files[fileIdx];
     const entryName = getEntryName(entry);
     const mediaStorageId = getEntryStorageId(entry, fileIdx);
     const localFile = entry instanceof File ? entry : entry.file;
 
-    const storageWritePromise =
-      savedStorageIndices.has(fileIdx) || getR2ObjectRef(mediaStorageId) || !localFile
-        ? Promise.resolve()
-        : saveMediaFileToStorage(mediaStorageId, mediaType, localFile)
-            .then(() => {
-              savedStorageIndices.add(fileIdx);
-            })
-            .catch(() => undefined);
+    // Keep R2 upload running in parallel without blocking AI extraction speed
+    if (!(savedStorageIndices.has(fileIdx) || getR2ObjectRef(mediaStorageId) || !localFile)) {
+      void saveMediaFileToStorage(mediaStorageId, mediaType, localFile)
+        .then(() => {
+          savedStorageIndices.add(fileIdx);
+        })
+        .catch(() => undefined);
+    }
 
     let compressed: PreparedVisualPayload | null = null;
     try {
@@ -395,15 +633,18 @@ export async function runHighSpeedBatch(params: {
       compressed = await pendingCompression;
     } catch {
       compressedCache.delete(fileIdx);
-      await sleep(300, signal);
-      if (signal.aborted) return;
+      await sleep(250, signal);
+      if (signal.aborted) return null;
       try {
         compressed = await prepareMediaPayload(entry, mediaStorageId);
       } catch {
         const fallbackSource =
           localFile ??
           new File([], entryName, {
-            type: !(entry instanceof File) ? entry.mimeType || 'application/octet-stream' : 'application/octet-stream',
+            type:
+              !(entry instanceof File)
+                ? entry.mimeType || 'application/octet-stream'
+                : 'application/octet-stream',
           });
         const fallbackB64 = renderFallbackDescriptorJpeg(
           fallbackSource,
@@ -414,12 +655,28 @@ export async function runHighSpeedBatch(params: {
         } else {
           permanentDecodeFailedIndices.add(fileIdx);
           lastErrorByIdx[fileIdx] = `Failed to prepare ${entryName}`;
-          failedFiles.push({ file: fallbackSource, storageId: mediaStorageId, reason: lastErrorByIdx[fileIdx] });
+          failedFiles.push({
+            file: fallbackSource,
+            storageId: mediaStorageId,
+            reason: lastErrorByIdx[fileIdx],
+          });
           completed++;
           callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
-          return;
+          return null;
         }
       }
+    }
+
+    return { fileIdx, entry, entryName, mediaStorageId, compressed };
+  };
+
+  let pendingQueue: number[] = Array.from({ length: files.length }, (_, idx) => idx);
+  let retryQueue: number[] = [];
+  let retryPass = 0;
+
+  const processSinglePrepared = async (pItem: PreparedGroupItem): Promise<void> => {
+    if (completedFileIndices.has(pItem.fileIdx) || permanentDecodeFailedIndices.has(pItem.fileIdx)) {
+      return;
     }
 
     let passLocalErrors = 0;
@@ -427,369 +684,475 @@ export async function runHighSpeedBatch(params: {
     const maxQuickRetriesPerPass = 2;
     const maxSlowSwitchesPerPass = 4;
 
-    try {
-      while (!signal.aborted && !fatalAuthStop) {
-        await waitWhileOffline();
+    while (!signal.aborted && !fatalAuthStop && !completedFileIndices.has(pItem.fileIdx)) {
+      await waitWhileOffline();
+      if (signal.aborted || fatalAuthStop) break;
+
+      const picked = pickAvailableKey();
+      if (picked.busyWait) {
+        await sleep(picked.waitMs, signal);
+        continue;
+      }
+      const activeKey = picked.key;
+
+      if (!activeKey) {
+        fatalAuthStop = true;
+        lastErrorByIdx[pItem.fileIdx] =
+          lastExhaustedReason ||
+          'All connected API keys failed authentication or ran out of quota/credits.';
+        break;
+      }
+
+      if (picked.waitMs > 0) {
+        await sleep(picked.waitMs + Math.random() * 250, signal);
         if (signal.aborted || fatalAuthStop) break;
+        continue;
+      }
 
-        const picked = pickAvailableKey();
-        if (picked.busyWait) {
-          await sleep(picked.waitMs, signal);
-          continue;
-        }
-        const activeKey = picked.key;
+      const reqController = new AbortController();
+      const onParentAbort = () => reqController.abort();
+      signal.addEventListener('abort', onParentAbort, { once: true });
 
-        if (!activeKey) {
-          fatalAuthStop = true;
-          lastErrorByIdx[fileIdx] =
-            lastExhaustedReason ||
-            'All connected API keys failed authentication or ran out of quota/credits.';
-          break;
-        }
+      const fastestOther = getFastestReadyLatency(activeKey.id);
+      const canPreemptSlow =
+        fastestOther !== null && fastestOther < 4500 && slowSwitches < maxSlowSwitchesPerPass;
+      const timeoutMs = canPreemptSlow
+        ? Math.max(7000, Math.min(10000, fastestOther * 4))
+        : 22000;
 
-        if (picked.waitMs > 0) {
-          await sleep(picked.waitMs + Math.random() * 250, signal);
-          if (signal.aborted || fatalAuthStop) break;
-          continue;
-        }
+      let timedOutAsSlow = false;
+      const reqTimeout = window.setTimeout(() => {
+        timedOutAsSlow = canPreemptSlow;
+        reqController.abort();
+      }, timeoutMs);
 
-        const reqController = new AbortController();
-        const onParentAbort = () => reqController.abort();
-        signal.addEventListener('abort', onParentAbort, { once: true });
+      activeKey.inFlight += 1;
+      const reqStartMs = performance.now();
 
-        // If a faster model is ready, cut off stalled requests after ~12-18s and switch to the faster model
-        const fastestOther = getFastestReadyLatency(activeKey.id);
-        const canPreemptSlow =
-          fastestOther !== null && fastestOther < 4500 && slowSwitches < maxSlowSwitchesPerPass;
-        const timeoutMs = canPreemptSlow ? Math.max(12000, Math.min(18000, fastestOther * 5)) : 35000;
+      try {
+        const response = await fetch('/api/extract', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            providerId: activeKey.providerId,
+            modelId: activeKey.modelId,
+            apiKey: activeKey.apiKey,
+            customBaseUrl: activeKey.customBaseUrl,
+            customModelName: activeKey.customModelName,
+            imageBase64: pItem.compressed.base64,
+            mimeType: pItem.compressed.mimeType,
+            filename: pItem.entryName,
+            targetFormat,
+            mediaType,
+            ...(isVideo && pItem.compressed.durationSec
+              ? { videoDurationSec: pItem.compressed.durationSec }
+              : {}),
+            ...(isVideo && pItem.compressed.width && pItem.compressed.height
+              ? { videoDimensions: `${pItem.compressed.width}x${pItem.compressed.height}` }
+              : {}),
+          }),
+          signal: reqController.signal,
+        });
 
-        let timedOutAsSlow = false;
-        const reqTimeout = window.setTimeout(() => {
-          timedOutAsSlow = canPreemptSlow;
-          reqController.abort();
-        }, timeoutMs);
-
-        activeKey.inFlight += 1;
-        const reqStartMs = performance.now();
+        const elapsedMs = Math.round(performance.now() - reqStartMs);
+        const rawText = await response.text().catch(() => '');
+        let payload: {
+          metadata?: ExtractedMetaFields;
+          modelUsed?: string;
+          error?: string;
+          rateLimited?: boolean;
+          quotaExhausted?: boolean;
+          authError?: boolean;
+          retryAfterMs?: number;
+        } = {};
 
         try {
-          const response = await fetch('/api/extract', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              providerId: activeKey.providerId,
-              modelId: activeKey.modelId,
-              apiKey: activeKey.apiKey,
-              customBaseUrl: activeKey.customBaseUrl,
-              customModelName: activeKey.customModelName,
-              imageBase64: compressed.base64,
-              mimeType: compressed.mimeType,
-              filename: entryName,
-              targetFormat,
-              mediaType,
-              ...(isVideo && compressed.durationSec
-                ? { videoDurationSec: compressed.durationSec }
-                : {}),
-              ...(isVideo && compressed.width && compressed.height
-                ? { videoDimensions: `${compressed.width}x${compressed.height}` }
-                : {}),
-            }),
-            signal: reqController.signal,
-          });
+          payload = JSON.parse(rawText);
+        } catch {
+          // Non-JSON gateway errors handled below
+        }
 
-          const elapsedMs = Math.round(performance.now() - reqStartMs);
-          const rawText = await response.text().catch(() => '');
-          let payload: {
-            metadata?: Omit<
-              ExtractedMetadataItem,
-              'id' | 'originalFilename' | 'modelUsed' | 'attempts'
-            >;
-            modelUsed?: string;
-            error?: string;
-            rateLimited?: boolean;
-            quotaExhausted?: boolean;
-            authError?: boolean;
-            retryAfterMs?: number;
-          } = {};
-
-          try {
-            payload = JSON.parse(rawText);
-          } catch {
-            // Non-JSON gateway errors (e.g. 502/504/524) handled below
-          }
-
-          if (!response.ok || !payload.metadata) {
-            totalRetries++;
-            const errMsg = payload.error || rawText.slice(0, 180) || `HTTP ${response.status}`;
-            lastErrorByIdx[fileIdx] = errMsg;
-
-            if (payload.authError || response.status === 401) {
-              activeKey.status = 'exhausted';
-              activeKey.lastError = errMsg;
-              lastExhaustedReason = `${activeKey.label}: ${errMsg}`;
-              callbacks.onKeyStatusChange(activeKey.id, {
-                status: 'exhausted',
-                lastError: errMsg,
-              });
-              callbacks.onLog(
-                makeLog(
-                  'warn',
-                  `Key "${activeKey.label}" failed auth (${response.status}): ${errMsg.slice(0, 120)}`
-                )
-              );
-              callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
-              continue;
-            } else if (payload.quotaExhausted || response.status === 402) {
-              activeKey.status = 'exhausted';
-              activeKey.lastError = errMsg;
-              lastExhaustedReason = `${activeKey.label}: ${errMsg}`;
-              callbacks.onKeyStatusChange(activeKey.id, {
-                status: 'exhausted',
-                lastError: errMsg,
-              });
-              callbacks.onLog(
-                makeLog(
-                  'error',
-                  `${activeKey.label} has no quota/credits: ${errMsg.slice(0, 140)}`
-                )
-              );
-              callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
-              continue;
-            } else if (payload.rateLimited || response.status === 429) {
-              rateLimitWaitsByIdx[fileIdx] += 1;
-              const now = Date.now();
-              // Avoid triple-escalating consecutive429s when multiple in-flight requests from the same burst fail together
-              if (now - activeKey.lastCooldownSetAt > 2500) {
-                activeKey.consecutive429s = Math.min(4, activeKey.consecutive429s + 1);
-                activeKey.lastCooldownSetAt = now;
-              }
-              // Smoothly scale down concurrency on rate limit without permanently crippling throughput
-              activeKey.maxInFlight =
-                activeKey.consecutive429s >= 3
-                  ? 1
-                  : Math.max(2, Math.floor(activeKey.maxInFlight * 0.6));
-              const computedCooldown =
-                payload.retryAfterMs ||
-                Math.min(60000, 6000 * Math.pow(1.75, Math.max(0, activeKey.consecutive429s - 1)));
-
-              activeKey.status = 'cooldown';
-              activeKey.cooldownUntil = Math.max(activeKey.cooldownUntil || 0, now + computedCooldown);
-              callbacks.onKeyStatusChange(activeKey.id, {
-                status: 'cooldown',
-                cooldownUntil: activeKey.cooldownUntil,
-                lastError: errMsg,
-              });
-
-              if (hasFasterReadyRoute(activeKey.id, 60000)) {
-                callbacks.onLog(
-                  makeLog(
-                    'warn',
-                    `${activeKey.label} rate-limited on ${entryName} — switching to faster available model`
-                  )
-                );
-              } else if (now - lastCooldownLogAt > 2000) {
-                lastCooldownLogAt = now;
-                callbacks.onLog(
-                  makeLog(
-                    'warn',
-                    `${activeKey.label} rate-limited (${errMsg.slice(0, 90)}) — pausing ${Math.round(
-                      computedCooldown / 1000
-                    )}s before auto-retry`
-                  )
-                );
-              }
-
-              callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
-              continue;
-            } else {
-              errorAttemptsByIdx[fileIdx] += 1;
-              passLocalErrors += 1;
-              // Penalize latency if error took a long time so faster routes take priority
-              activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, elapsedMs + 4000);
-              const attemptCount = errorAttemptsByIdx[fileIdx];
-              const backoff = Math.min(8000, 650 * passLocalErrors + Math.random() * 350);
-              callbacks.onLog(
-                makeLog(
-                  'warn',
-                  `Auto-retry #${attemptCount} for ${entryName} (${errMsg.slice(0, 100)})`
-                )
-              );
-              callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
-
-              if (passLocalErrors > maxQuickRetriesPerPass) {
-                retryQueue.push(fileIdx);
-                return;
-              }
-
-              await sleep(backoff, signal);
-              continue;
-            }
-          }
-
-          // Success: update EMA latency & demote persistently slow models if faster ones exist
-          activeKey.consecutive429s = 0;
-          activeKey.requestsSucceeded += 1;
-          const targetMax = getDefaultConcurrency(activeKey.providerId);
-          if (activeKey.requestsSucceeded % 10 === 0 && activeKey.maxInFlight < targetMax) {
-            activeKey.maxInFlight += 1;
-          }
-          activeKey.avgLatencyMs =
-            activeKey.avgLatencyMs === undefined
-              ? elapsedMs
-              : Math.round(activeKey.avgLatencyMs * 0.65 + elapsedMs * 0.35);
-
-          const fastestPeer = getFastestReadyLatency(activeKey.id);
-          if (fastestPeer !== null && fastestPeer < 3500 && elapsedMs > 8500) {
-            activeKey.slowStrikes += 1;
-            if (activeKey.slowStrikes >= 2) {
-              activeKey.status = 'cooldown';
-              activeKey.cooldownUntil = Date.now() + 45000;
-              callbacks.onKeyStatusChange(activeKey.id, {
-                status: 'cooldown',
-                cooldownUntil: activeKey.cooldownUntil,
-                avgLatencyMs: activeKey.avgLatencyMs,
-                requestsSucceeded: activeKey.requestsSucceeded,
-                lastError: 'Slow model — shifted to faster route',
-              });
-              callbacks.onLog(
-                makeLog(
-                  'warn',
-                  `${activeKey.label} is slow (${(elapsedMs / 1000).toFixed(
-                    1
-                  )}s) — shifting traffic to faster models`
-                )
-              );
-            } else {
-              callbacks.onKeyStatusChange(activeKey.id, {
-                status: 'ready',
-                cooldownUntil: 0,
-                avgLatencyMs: activeKey.avgLatencyMs,
-                requestsSucceeded: activeKey.requestsSucceeded,
-                lastError: undefined,
-              });
-            }
-          } else {
-            activeKey.slowStrikes = 0;
-            callbacks.onKeyStatusChange(activeKey.id, {
-              status: 'ready',
-              cooldownUntil: 0,
-              avgLatencyMs: activeKey.avgLatencyMs,
-              requestsSucceeded: activeKey.requestsSucceeded,
-              lastError: undefined,
-            });
-          }
-
-          // Keep R2 upload running in parallel without blocking AI extraction speed
-          void storageWritePromise;
-          if (completedFileIndices.has(fileIdx)) {
-            return;
-          }
-          const totalTries =
-            errorAttemptsByIdx[fileIdx] + rateLimitWaitsByIdx[fileIdx] + slowSwitches + 1;
-          const generatedFilename = allocateUniqueGeneratedFilename(
-            payload.metadata.title,
-            entryName
+        if (!response.ok || !payload.metadata) {
+          const outcome = handleKeyHttpError(
+            activeKey,
+            response.status,
+            payload,
+            rawText,
+            elapsedMs,
+            [pItem],
+            pItem.entryName
           );
-          const item: ExtractedMetadataItem = {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            originalFilename: entryName,
-            customFilename: generatedFilename,
-            mediaStorageId,
-            title: payload.metadata.title,
-            description: payload.metadata.description,
-            tags: payload.metadata.tags,
-            contentType: payload.metadata.contentType,
-            category: payload.metadata.category,
-            category2: payload.metadata.category2,
-            modelUsed: payload.modelUsed || activeKey.modelId,
-            attempts: totalTries,
-          };
+          if (outcome.action === 'continue') continue;
 
-          completedFileIndices.add(fileIdx);
-          indexedResults.push({ idx: fileIdx, item });
-          pendingItems.push(item);
-          completed++;
-          callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
-          const previewNote =
-            compressed.previewSource && compressed.previewSource !== 'native'
-              ? ` · ${compressed.previewSource} preview`
-              : '';
-          callbacks.onLog(
-            makeLog(
-              'success',
-              `[${completed}/${files.length}] ${entryName}${previewNote} via ${item.modelUsed} (${(
-                elapsedMs / 1000
-              ).toFixed(1)}s)${totalTries > 1 ? ` · recovered` : ''}`
-            )
-          );
-          return;
-        } catch (err: unknown) {
-          if (signal.aborted) return;
-          totalRetries++;
-
-          if (timedOutAsSlow) {
-            slowSwitches++;
-            activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, timeoutMs + 5000);
-            activeKey.status = 'cooldown';
-            activeKey.cooldownUntil = Date.now() + 60000;
-            callbacks.onKeyStatusChange(activeKey.id, {
-              status: 'cooldown',
-              cooldownUntil: activeKey.cooldownUntil,
-              avgLatencyMs: activeKey.avgLatencyMs,
-              lastError: 'Slow response — moved to faster model',
-            });
-            callbacks.onLog(
-              makeLog(
-                'warn',
-                `${activeKey.label} took >${(timeoutMs / 1000).toFixed(
-                  0
-                )}s on ${entryName} — moving to faster model`
-              )
-            );
-            callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
-            continue;
-          }
-
-          errorAttemptsByIdx[fileIdx] += 1;
           passLocalErrors += 1;
-          const msg =
-            err instanceof Error && err.name === 'AbortError'
-              ? 'Request timeout (35s)'
-              : err instanceof Error
-                ? err.message
-                : String(err);
-          lastErrorByIdx[fileIdx] = msg;
-          activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, 12000);
-
-          const isNetworkFailure =
-            (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-            /failed to fetch|networkerror|load failed|err_network|network request failed/i.test(msg);
-          const backoff = isNetworkFailure
-            ? Math.min(10000, 2500 + passLocalErrors * 1500)
-            : Math.min(8000, 750 * passLocalErrors + Math.random() * 400);
-
+          const attemptCount = errorAttemptsByIdx[pItem.fileIdx];
+          const backoff = Math.min(6000, 500 * passLocalErrors + Math.random() * 250);
           callbacks.onLog(
             makeLog(
               'warn',
-              `Auto-retry #${errorAttemptsByIdx[fileIdx]} for ${entryName}: ${msg.slice(0, 70)}`
+              `Auto-retry #${attemptCount} for ${pItem.entryName} (${outcome.errMsg.slice(0, 100)})`
             )
           );
           callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
 
           if (passLocalErrors > maxQuickRetriesPerPass) {
-            retryQueue.push(fileIdx);
+            retryQueue.push(pItem.fileIdx);
             return;
           }
 
           await sleep(backoff, signal);
-        } finally {
+          continue;
+        }
+
+        handleKeySuccess(activeKey, elapsedMs, 1);
+        recordCompletedItem(
+          pItem,
+          payload.metadata,
+          payload.modelUsed || activeKey.modelId,
+          elapsedMs,
+          slowSwitches
+        );
+        return;
+      } catch (err: unknown) {
+        if (signal.aborted) return;
+        totalRetries++;
+
+        if (timedOutAsSlow) {
+          slowSwitches++;
+          activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, timeoutMs + 5000);
+          activeKey.status = 'cooldown';
+          activeKey.cooldownUntil = Date.now() + 60000;
+          callbacks.onKeyStatusChange(activeKey.id, {
+            status: 'cooldown',
+            cooldownUntil: activeKey.cooldownUntil,
+            avgLatencyMs: activeKey.avgLatencyMs,
+            lastError: 'Slow response — moved to faster model',
+          });
+          callbacks.onLog(
+            makeLog(
+              'warn',
+              `${activeKey.label} took >${(timeoutMs / 1000).toFixed(
+                0
+              )}s on ${pItem.entryName} — moving to faster model`
+            )
+          );
+          callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+          continue;
+        }
+
+        errorAttemptsByIdx[pItem.fileIdx] += 1;
+        passLocalErrors += 1;
+        const msg =
+          err instanceof Error && err.name === 'AbortError'
+            ? `Request timeout (${Math.round(timeoutMs / 1000)}s)`
+            : err instanceof Error
+              ? err.message
+              : String(err);
+        lastErrorByIdx[pItem.fileIdx] = msg;
+        activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, 12000);
+
+        const isNetworkFailure =
+          (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+          /failed to fetch|networkerror|load failed|err_network|network request failed/i.test(msg);
+        const backoff = isNetworkFailure
+          ? Math.min(8000, 2000 + passLocalErrors * 1200)
+          : Math.min(6000, 600 * passLocalErrors + Math.random() * 300);
+
+        callbacks.onLog(
+          makeLog(
+            'warn',
+            `Auto-retry #${errorAttemptsByIdx[pItem.fileIdx]} for ${pItem.entryName}: ${msg.slice(0, 70)}`
+          )
+        );
+        callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+
+        if (passLocalErrors > maxQuickRetriesPerPass) {
+          retryQueue.push(pItem.fileIdx);
+          return;
+        }
+
+        await sleep(backoff, signal);
+      } finally {
+        activeKey.inFlight = Math.max(0, activeKey.inFlight - 1);
+        window.clearTimeout(reqTimeout);
+        signal.removeEventListener('abort', onParentAbort);
+      }
+    }
+  };
+
+  const processFileGroup = async (
+    groupIndices: number[],
+    prefetchIndices: number[]
+  ): Promise<void> => {
+    for (const nextIdx of prefetchIndices) {
+      ensurePrefetched(nextIdx);
+    }
+
+    const preparedResults = await Promise.all(groupIndices.map((idx) => prepareGroupItem(idx)));
+    let remaining = preparedResults.filter(
+      (item): item is PreparedGroupItem => item !== null && !completedFileIndices.has(item.fileIdx)
+    );
+
+    if (remaining.length === 0) return;
+    if (isVideo || remaining.length === 1) {
+      await Promise.all(remaining.map((item) => processSinglePrepared(item)));
+      return;
+    }
+
+    let passLocalErrors = 0;
+    let slowSwitches = 0;
+    const maxQuickRetriesPerPass = 1;
+    const maxSlowSwitchesPerPass = 3;
+
+    while (!signal.aborted && !fatalAuthStop && remaining.length > 0) {
+      remaining = remaining.filter((it) => !completedFileIndices.has(it.fileIdx));
+      if (remaining.length === 0) return;
+      if (remaining.length === 1) {
+        await processSinglePrepared(remaining[0]);
+        return;
+      }
+
+      await waitWhileOffline();
+      if (signal.aborted || fatalAuthStop) break;
+
+      const picked = pickAvailableKey();
+      if (picked.busyWait) {
+        await sleep(picked.waitMs, signal);
+        continue;
+      }
+      const activeKey = picked.key;
+
+      if (!activeKey) {
+        fatalAuthStop = true;
+        for (const it of remaining) {
+          lastErrorByIdx[it.fileIdx] =
+            lastExhaustedReason ||
+            'All connected API keys failed authentication or ran out of quota/credits.';
+        }
+        break;
+      }
+
+      if (picked.waitMs > 0) {
+        await sleep(picked.waitMs + Math.random() * 250, signal);
+        if (signal.aborted || fatalAuthStop) break;
+        continue;
+      }
+
+      // If this key does not support multi-image batching, fall back immediately in parallel per item
+      if (noBatchKeyIds.has(activeKey.id)) {
+        await Promise.all(remaining.map((item) => processSinglePrepared(item)));
+        return;
+      }
+
+      const reqController = new AbortController();
+      const onParentAbort = () => reqController.abort();
+      signal.addEventListener('abort', onParentAbort, { once: true });
+
+      const fastestOther = getFastestReadyLatency(activeKey.id);
+      const canPreemptSlow =
+        fastestOther !== null && fastestOther < 4500 && slowSwitches < maxSlowSwitchesPerPass;
+      const timeoutMs = canPreemptSlow
+        ? Math.max(10000, Math.min(16000, fastestOther * 5))
+        : 26000;
+
+      let timedOutAsSlow = false;
+      const reqTimeout = window.setTimeout(() => {
+        timedOutAsSlow = canPreemptSlow;
+        reqController.abort();
+      }, timeoutMs);
+
+      const batchLabel = `batch of ${remaining.length} images`;
+      activeKey.inFlight += 1;
+      let slotReleased = false;
+      const releaseSlot = () => {
+        if (!slotReleased) {
+          slotReleased = true;
           activeKey.inFlight = Math.max(0, activeKey.inFlight - 1);
           window.clearTimeout(reqTimeout);
           signal.removeEventListener('abort', onParentAbort);
         }
+      };
+      const reqStartMs = performance.now();
+
+      try {
+        const response = await fetch('/api/extract-batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            providerId: activeKey.providerId,
+            modelId: activeKey.modelId,
+            apiKey: activeKey.apiKey,
+            customBaseUrl: activeKey.customBaseUrl,
+            customModelName: activeKey.customModelName,
+            targetFormat,
+            items: remaining.map((it) => ({
+              index: it.fileIdx,
+              imageBase64: it.compressed.base64,
+              mimeType: it.compressed.mimeType,
+              filename: it.entryName,
+            })),
+          }),
+          signal: reqController.signal,
+        });
+
+        const elapsedMs = Math.round(performance.now() - reqStartMs);
+        const rawText = await response.text().catch(() => '');
+        let payload: {
+          results?: Array<{ index: number; metadata: ExtractedMetaFields }>;
+          modelUsed?: string;
+          error?: string;
+          rateLimited?: boolean;
+          quotaExhausted?: boolean;
+          authError?: boolean;
+          retryAfterMs?: number;
+        } = {};
+
+        try {
+          payload = JSON.parse(rawText);
+        } catch {
+          // Non-JSON error handled below
+        }
+
+        if (!response.ok || !Array.isArray(payload.results) || payload.results.length === 0) {
+          // If the provider rejects multi-image requests, disable batching for this key & fall back per-item
+          const isMultiImageUnsupported =
+            response.status === 400 ||
+            response.status === 404 ||
+            response.status === 405 ||
+            response.status === 502 ||
+            /batch mode unsupported|batch returned no valid items/i.test(payload.error || rawText);
+
+          if (
+            isMultiImageUnsupported &&
+            !payload.authError &&
+            !payload.quotaExhausted &&
+            !payload.rateLimited &&
+            response.status !== 401 &&
+            response.status !== 402 &&
+            response.status !== 429
+          ) {
+            noBatchKeyIds.add(activeKey.id);
+            callbacks.onLog(
+              makeLog(
+                'info',
+                `${activeKey.label} prefers single-image mode — switching this route automatically`
+              )
+            );
+            releaseSlot();
+            await Promise.all(remaining.map((item) => processSinglePrepared(item)));
+            return;
+          }
+
+          const outcome = handleKeyHttpError(
+            activeKey,
+            response.status,
+            payload,
+            rawText,
+            elapsedMs,
+            remaining,
+            batchLabel
+          );
+          if (outcome.action === 'continue') continue;
+
+          passLocalErrors += 1;
+          callbacks.onLog(
+            makeLog(
+              'warn',
+              `Retrying ${remaining.length} images individually (${outcome.errMsg.slice(0, 90)})`
+            )
+          );
+          callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+
+          if (passLocalErrors >= maxQuickRetriesPerPass) {
+            releaseSlot();
+            await Promise.all(remaining.map((item) => processSinglePrepared(item)));
+            return;
+          }
+
+          await sleep(450 + Math.random() * 250, signal);
+          continue;
+        }
+
+        // Record every returned item immediately and keep any missed indices for single-item fallback
+        const itemByIdx = new Map<number, PreparedGroupItem>(
+          remaining.map((it) => [it.fileIdx, it])
+        );
+        const modelUsed = payload.modelUsed || activeKey.modelId;
+        let matchedCount = 0;
+        for (const r of payload.results) {
+          const target = itemByIdx.get(r.index);
+          if (target && r.metadata) {
+            recordCompletedItem(target, r.metadata, modelUsed, elapsedMs, slowSwitches);
+            matchedCount++;
+          }
+        }
+
+        if (matchedCount > 0) {
+          handleKeySuccess(activeKey, elapsedMs, matchedCount);
+        }
+
+        remaining = remaining.filter((it) => !completedFileIndices.has(it.fileIdx));
+        if (remaining.length > 0) {
+          totalRetries += remaining.length;
+          callbacks.onLog(
+            makeLog(
+              'info',
+              `Completing ${remaining.length} remaining image${remaining.length > 1 ? 's' : ''} individually from batch`
+            )
+          );
+          releaseSlot();
+          await Promise.all(remaining.map((item) => processSinglePrepared(item)));
+        }
+        return;
+      } catch (err: unknown) {
+        if (signal.aborted) return;
+        totalRetries++;
+
+        if (timedOutAsSlow) {
+          slowSwitches++;
+          activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, timeoutMs + 5000);
+          activeKey.status = 'cooldown';
+          activeKey.cooldownUntil = Date.now() + 60000;
+          callbacks.onKeyStatusChange(activeKey.id, {
+            status: 'cooldown',
+            cooldownUntil: activeKey.cooldownUntil,
+            avgLatencyMs: activeKey.avgLatencyMs,
+            lastError: 'Slow response — moved to faster model',
+          });
+          callbacks.onLog(
+            makeLog(
+              'warn',
+              `${activeKey.label} took >${(timeoutMs / 1000).toFixed(
+                0
+              )}s on ${batchLabel} — moving to faster model`
+            )
+          );
+          callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
+          continue;
+        }
+
+        const msg =
+          err instanceof Error && err.name === 'AbortError'
+            ? `Batch timeout (${Math.round(timeoutMs / 1000)}s)`
+            : err instanceof Error
+              ? err.message
+              : String(err);
+        for (const it of remaining) {
+          lastErrorByIdx[it.fileIdx] = msg;
+        }
+        activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, 12000);
+        callbacks.onLog(
+          makeLog(
+            'warn',
+            `Batch interrupted (${msg.slice(0, 70)}) — finishing ${remaining.length} images individually`
+          )
+        );
+        releaseSlot();
+        await Promise.all(remaining.map((item) => processSinglePrepared(item)));
+        return;
+      } finally {
+        releaseSlot();
       }
-    } finally {
-      compressed = null;
     }
   };
 
@@ -799,22 +1162,30 @@ export async function runHighSpeedBatch(params: {
       pendingQueue = [];
       retryQueue = [];
 
+      // Use micro-batches of 5 images on the initial pass; isolate single items on retry passes
+      const groupSize = !isVideo && retryPass === 0 && canUseBatchForAnyReadyKey() ? BATCH_GROUP_SIZE : 1;
+      const groups: number[][] = [];
+      for (let i = 0; i < currentPassQueue.length; i += groupSize) {
+        groups.push(currentPassQueue.slice(i, i + groupSize));
+      }
+
       for (let i = 0; i < Math.min(prefetchAhead, currentPassQueue.length); i++) {
         ensurePrefetched(currentPassQueue[i]);
       }
 
-      let queueCursor = 0;
-      const workerCount = Math.min(concurrency, currentPassQueue.length);
-      const workers = Array.from({ length: workerCount }, async (_unused, workerIdx) => {
-        if (workerIdx > 0) {
-          await sleep(workerIdx * 2, signal);
-        }
+      let groupCursor = 0;
+      const workerCount = Math.min(concurrency, groups.length);
+      const workers = Array.from({ length: workerCount }, async () => {
         while (!signal.aborted && !fatalAuthStop) {
-          const cursor = queueCursor++;
-          if (cursor >= currentPassQueue.length) break;
-          const fileIdx = currentPassQueue[cursor];
-          const lookAheadIdx = currentPassQueue[cursor + prefetchAhead];
-          await processSingleFile(files[fileIdx], fileIdx, lookAheadIdx);
+          const cursor = groupCursor++;
+          if (cursor >= groups.length) break;
+          const group = groups[cursor];
+          const prefetchStart = (cursor + 1) * groupSize + prefetchAhead - groupSize;
+          const prefetchIndices =
+            prefetchStart >= 0 && prefetchStart < currentPassQueue.length
+              ? currentPassQueue.slice(prefetchStart, prefetchStart + groupSize)
+              : [];
+          await processFileGroup(group, prefetchIndices);
         }
       });
 
@@ -828,7 +1199,7 @@ export async function runHighSpeedBatch(params: {
         retryPass += 1;
         pendingQueue = retryQueue;
         retryQueue = [];
-        const passPauseMs = Math.min(12000, 1200 * retryPass);
+        const passPauseMs = Math.min(10000, 900 * retryPass);
         callbacks.onLog(
           makeLog(
             'warn',

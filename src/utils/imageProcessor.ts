@@ -550,26 +550,26 @@ async function decodeFileToPreviewUncached(file: File): Promise<EncodedPreviewRe
       // Hardware/native downscaled decode skips allocating huge multi-MB full-res bitmaps in RAM!
       bitmap = STANDARD_RASTER_EXTS.has(ext)
         ? await createImageBitmap(file, {
-            resizeWidth: 512,
+            resizeWidth: 384,
             resizeQuality: 'low',
           }).catch(() => createImageBitmap(file))
         : await createImageBitmap(file);
       source = bitmap;
-      srcW = bitmap.width || 512;
-      srcH = bitmap.height || 512;
+      srcW = bitmap.width || 384;
+      srcH = bitmap.height || 384;
     } catch {
       imgEl = await loadImageElement(file, file.name);
       source = imgEl;
-      srcW = imgEl.naturalWidth || imgEl.width || 512;
-      srcH = imgEl.naturalHeight || imgEl.height || 512;
+      srcW = imgEl.naturalWidth || imgEl.width || 384;
+      srcH = imgEl.naturalHeight || imgEl.height || 384;
     }
 
-    const base64 = await encodeNormalizedJpegFast(source, srcW, srcH, 512, 0.62);
+    const base64 = await encodeNormalizedJpegFast(source, srcW, srcH, 384, 0.54);
     if (base64.length > 0 && base64.length <= MAX_BASE64_CHARS) {
       return { base64, mimeType: 'image/jpeg', previewSource: 'native' };
     }
 
-    const compactBase64 = await encodeNormalizedJpegFast(source, srcW, srcH, 384, 0.48);
+    const compactBase64 = await encodeNormalizedJpegFast(source, srcW, srcH, 320, 0.44);
     if (compactBase64.length > 0) {
       return { base64: compactBase64, mimeType: 'image/jpeg', previewSource: 'native' };
     }

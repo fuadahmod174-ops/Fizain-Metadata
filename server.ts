@@ -68,10 +68,10 @@ const PROVIDER_ENDPOINTS: Record<string, string> = {
 
 const GEMINI_FALLBACK_MODELS = [
   'gemini-3.5-flash-lite',
-  'gemini-4-hydrogen',
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.0-flash',
+  'gemini-4-hydrogen',
 ];
 
 const UA_HEADER = { 'User-Agent': 'FizainMetadata/1.0' };
@@ -400,6 +400,8 @@ app.post('/api/extract', async (req, res) => {
             config: {
               systemInstruction: activeSystemPrompt,
               responseMimeType: 'application/json',
+              maxOutputTokens: 700,
+              temperature: 0.2,
               ...(candidateModel.startsWith('gemini-2.5-')
                 ? { thinkingConfig: { thinkingBudget: 0 } }
                 : {}),
@@ -596,7 +598,7 @@ app.post('/api/extract', async (req, res) => {
       const payload: Record<string, unknown> = {
         model: candidate,
         messages,
-        max_tokens: 2600,
+        max_tokens: 700,
         temperature: 0.2,
       };
       if (includeOptionalFlags) {
@@ -625,7 +627,7 @@ app.post('/api/extract', async (req, res) => {
         method: 'POST',
         headers,
         body: JSON.stringify(buildChatBody(candidate, true, false)),
-        signal: AbortSignal.timeout(30000),
+        signal: AbortSignal.timeout(18000),
       });
 
       if (!upstreamRes.ok && upstreamRes.status === 400) {
@@ -635,7 +637,7 @@ app.post('/api/extract', async (req, res) => {
           method: 'POST',
           headers,
           body: JSON.stringify(buildChatBody(candidate, false, mergeSys)),
-          signal: AbortSignal.timeout(30000),
+          signal: AbortSignal.timeout(18000),
         });
         if (!upstreamRes.ok) {
           errText = await upstreamRes.text().catch(() => '');
@@ -741,6 +743,311 @@ app.post('/api/extract', async (req, res) => {
     const parsed = extractJsonFromText(content);
     const normalized = normalizeMetadata(parsed, isVectorTarget, isVideoMedia);
     return res.json({ metadata: normalized, modelUsed: usedModel });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    const statusMatch = message.match(/\b(400|401|402|403|404|429|500|502|503)\b/);
+    const statusCode = statusMatch ? Number(statusMatch[1]) : 500;
+    const rateLimited =
+      !(/billing|spending cap|insufficient_quota|credit balance|out of credits/i.test(message)) &&
+      (statusCode === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(message));
+    const quotaExhausted =
+      statusCode === 402 ||
+      /billing|spending cap|insufficient_quota|credit balance|out of credits/i.test(message);
+    const authError = statusCode === 401 || statusCode === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(message);
+
+    return res.status(statusCode >= 400 && statusCode < 600 ? statusCode : 500).json({
+      error: message.slice(0, 240),
+      retryable: !authError && !quotaExhausted,
+      rateLimited,
+      quotaExhausted,
+      authError,
+    });
+  }
+});
+
+const BATCH_SYSTEM_PROMPT = `You are an experienced human microstock contributor writing natural, buyer-ready SEO metadata for Adobe Stock, Shutterstock, iStock, Getty Images, Freepik / Magnific, Vecteezy, Dreamstime, MiriCanvas, Canva, 123RF, Depositphotos, Alamy, Pngtree, Pikbest, Pond5, Envato, and Bigstock.
+You will receive multiple numbered images in order (Index 0, Index 1, ...). Analyze EVERY image independently from its own visual preview and return ONLY strictly valid JSON matching:
+{
+  "items": [
+    {
+      "index": 0,
+      "title": "Natural commercial stock title (40-95 chars, no commas/quotes/hashtags/brands/AI terms)",
+      "description": "Humanized factual description (1-2 short natural sentences, 80-190 chars, no AI cliches, no brands/AI terms)",
+      "tags": ["30 to 45 relevant lowercase commercial stock keywords ordered by importance"],
+      "contentType": "Photo | Illustration | Vector | 3D Render",
+      "category": "One of Abstract, Animals, Architecture, Business, Education, Food & Drink, Health, Holidays, Industrial, Lifestyle, Nature, People, Science, Sports, Technology, Transport, Travel, Backgrounds",
+      "category2": "Distinct secondary category from the same list"
+    }
+  ]
+}
+Strictly exclude trademarked brands, stock site names, file extensions, camera specs, spam terms (free/royalty free/download/watermark/4k/8k), and AI generator terms. Include EVERY provided index exactly once. Return ONLY raw JSON without markdown fences.`;
+
+app.post('/api/extract-batch', async (req, res) => {
+  try {
+    const {
+      providerId,
+      modelId,
+      apiKey,
+      customBaseUrl,
+      customModelName,
+      items,
+      targetFormat,
+    } = req.body ?? {};
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Missing batch items payload', retryable: false });
+    }
+
+    const batchItems = items.slice(0, 6).filter(
+      (it: unknown): it is { index: number; imageBase64: string; mimeType?: string; filename?: string } =>
+        Boolean(
+          it &&
+            typeof it === 'object' &&
+            typeof (it as { imageBase64?: unknown }).imageBase64 === 'string' &&
+            (it as { imageBase64: string }).imageBase64.length > 0 &&
+            typeof (it as { index?: unknown }).index === 'number'
+        )
+    );
+
+    if (batchItems.length === 0) {
+      return res.status(400).json({ error: 'No valid images in batch', retryable: false });
+    }
+
+    const isVectorTarget = ['eps', 'ai', 'svg', 'pdf'].includes(String(targetFormat || 'original'));
+    const isPsdTarget = String(targetFormat || 'original') === 'psd';
+    const formatNote = isVectorTarget
+      ? ' Assets are vector files (EPS/AI/SVG/PDF); include vector/illustration keywords where accurate.'
+      : isPsdTarget
+        ? ' Assets are PSD files/mockups; include psd/template/mockup keywords where accurate.'
+        : '';
+
+    const normalizeBatchOutput = (parsed: unknown): Array<{ index: number; metadata: ExtractedPayload }> => {
+      const root = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as Record<string, unknown>;
+      const rawArr = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(root.items)
+          ? root.items
+          : Array.isArray(root.results)
+            ? root.results
+            : [];
+      const validIndices = new Set(batchItems.map((b) => b.index));
+      const seen = new Set<number>();
+      const out: Array<{ index: number; metadata: ExtractedPayload }> = [];
+
+      for (let i = 0; i < rawArr.length; i++) {
+        const entry = rawArr[i] as Record<string, unknown>;
+        if (!entry || typeof entry !== 'object') continue;
+        const explicitIdx = typeof entry.index === 'number' ? entry.index : undefined;
+        const resolvedIdx =
+          explicitIdx !== undefined && validIndices.has(explicitIdx)
+            ? explicitIdx
+            : batchItems[i]?.index;
+        if (resolvedIdx === undefined || seen.has(resolvedIdx)) continue;
+        try {
+          const normalized = normalizeMetadata(entry, isVectorTarget, false);
+          seen.add(resolvedIdx);
+          out.push({ index: resolvedIdx, metadata: normalized });
+        } catch {
+          // leave missing so client retries just that item
+        }
+      }
+      return out;
+    };
+
+    if (providerId === 'gemini') {
+      const effectiveKey =
+        typeof apiKey === 'string' && apiKey.trim().length > 0 ? apiKey.trim() : process.env.GEMINI_API_KEY;
+      if (!effectiveKey) {
+        return res.status(400).json({ error: 'No Gemini API key provided', retryable: false });
+      }
+      const aiClient = getCachedGeminiClient(effectiveKey);
+      const preferred =
+        modelId === 'gemini-4-hydrogen' ||
+        modelId === 'gemini-3.5-flash-lite' ||
+        modelId === 'gemini-2.5-flash'
+          ? modelId
+          : 'gemini-3.5-flash-lite';
+      const candidates = Array.from(new Set([preferred, ...GEMINI_FALLBACK_MODELS]));
+
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+        {
+          text: `Analyze these ${batchItems.length} stock images independently.${formatNote} Return a JSON object with "items" containing one entry per index.`,
+        },
+      ];
+      for (const b of batchItems) {
+        const safeName = scrubAiText(String(b.filename || 'image.jpg').replace(/[_]+/g, ' ')) || 'image.jpg';
+        parts.push({ text: `Index ${b.index} — filename hint: "${safeName}"` });
+        parts.push({
+          inlineData: {
+            mimeType: typeof b.mimeType === 'string' && b.mimeType.startsWith('image/') ? b.mimeType : 'image/jpeg',
+            data: b.imageBase64,
+          },
+        });
+      }
+
+      let lastErr: unknown = null;
+      for (const candidateModel of candidates) {
+        try {
+          const response = await aiClient.models.generateContent({
+            model: candidateModel,
+            contents: { parts },
+            config: {
+              systemInstruction: BATCH_SYSTEM_PROMPT,
+              responseMimeType: 'application/json',
+              maxOutputTokens: Math.min(4096, 650 * batchItems.length),
+              temperature: 0.2,
+              ...(candidateModel.startsWith('gemini-2.5-')
+                ? { thinkingConfig: { thinkingBudget: 0 } }
+                : {}),
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  items: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        index: { type: Type.INTEGER },
+                        title: { type: Type.STRING },
+                        description: { type: Type.STRING },
+                        tags: { type: Type.ARRAY, items: { type: Type.STRING } },
+                        contentType: { type: Type.STRING },
+                        category: { type: Type.STRING },
+                        category2: { type: Type.STRING },
+                      },
+                      required: ['index', 'title', 'description', 'tags', 'contentType', 'category'],
+                    },
+                  },
+                },
+                required: ['items'],
+              },
+            },
+          });
+
+          const text = response.text ?? '';
+          const parsed = extractJsonFromText(text);
+          const results = normalizeBatchOutput(parsed);
+          if (results.length === 0) {
+            throw new Error('Batch model returned no valid items');
+          }
+          return res.json({ results, modelUsed: candidateModel });
+        } catch (geminiErr: unknown) {
+          lastErr = geminiErr;
+          const msg = geminiErr instanceof Error ? geminiErr.message : String(geminiErr);
+          if (/\b401\b|API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
+            throw geminiErr;
+          }
+          if (!/\b404\b|not found|\b429\b|RESOURCE_EXHAUSTED|\b500\b|\b502\b|\b503\b/i.test(msg)) {
+            throw geminiErr;
+          }
+        }
+      }
+      throw lastErr;
+    }
+
+    // OpenAI-compatible multi-image batch request
+    const trimmedKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+    if (!trimmedKey) {
+      return res.status(400).json({ error: `Missing API key for ${providerId}`, retryable: false });
+    }
+    const endpoint = PROVIDER_ENDPOINTS[String(providerId)];
+    if (!endpoint) {
+      return res.status(400).json({ error: `Batch mode unsupported for provider: ${providerId}`, retryable: false });
+    }
+
+    const resolvedModelName = resolveUpstreamModelName(String(providerId), modelId, customModelName);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${trimmedKey}`,
+      ...UA_HEADER,
+    };
+    if (providerId === 'openrouter') {
+      headers['HTTP-Referer'] = process.env.APP_URL || 'https://fizainmetadata.pages.dev';
+      headers['X-Title'] = 'Fizain Metadata';
+    } else if (providerId === 'github') {
+      headers['Accept'] = 'application/vnd.github+json';
+    }
+
+    const userContent: Array<
+      | { type: 'text'; text: string }
+      | { type: 'image_url'; image_url: { url: string; detail?: 'low' } }
+    > = [
+      {
+        type: 'text',
+        text: `Analyze these ${batchItems.length} stock images independently.${formatNote} Return {"items": [...]} with every index.`,
+      },
+    ];
+    for (const b of batchItems) {
+      const safeName = scrubAiText(String(b.filename || 'image.jpg').replace(/[_]+/g, ' ')) || 'image.jpg';
+      const safeMime = typeof b.mimeType === 'string' && b.mimeType.startsWith('image/') ? b.mimeType : 'image/jpeg';
+      userContent.push({ type: 'text', text: `Index ${b.index} — filename hint: "${safeName}"` });
+      userContent.push({
+        type: 'image_url',
+        image_url: {
+          url: `data:${safeMime};base64,${b.imageBase64}`,
+          ...(providerId === 'openai' ? { detail: 'low' } : {}),
+        },
+      });
+    }
+
+    const payload: Record<string, unknown> = {
+      model: resolvedModelName,
+      messages: [
+        { role: 'system', content: BATCH_SYSTEM_PROMPT },
+        { role: 'user', content: userContent },
+      ],
+      max_tokens: Math.min(4096, 650 * batchItems.length),
+      temperature: 0.2,
+    };
+    if (['openai', 'groq', 'mistral', 'github', 'openrouter'].includes(String(providerId))) {
+      payload.response_format = { type: 'json_object' };
+    }
+    if (providerId === 'openrouter') {
+      payload.reasoning = { enabled: false };
+    }
+    if (providerId === 'groq' && resolvedModelName.includes('qwen')) {
+      payload.reasoning_effort = 'none';
+    }
+
+    const upstreamRes = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(22000),
+    });
+
+    if (!upstreamRes.ok) {
+      const errText = await upstreamRes.text().catch(() => '');
+      const status = upstreamRes.status;
+      const retryAfterMs = parseRetryAfterMs(upstreamRes.headers);
+      const isPermanentBillingOrQuota =
+        status === 402 ||
+        /insufficient_quota|exceeded your current quota|check your plan and billing|credit balance|out of credits/i.test(
+          errText
+        );
+      const isRateLimited =
+        !isPermanentBillingOrQuota &&
+        (status === 429 || /rate.?limit|too many requests|RPM|TPM/i.test(errText));
+      const isAuthErr = status === 401 || status === 403;
+      return res.status(status).json({
+        error: `Provider ${providerId} (${status}): ${errText.slice(0, 180)}`,
+        retryable: !isAuthErr && !isPermanentBillingOrQuota,
+        rateLimited: isRateLimited,
+        quotaExhausted: isPermanentBillingOrQuota,
+        authError: isAuthErr,
+        retryAfterMs,
+      });
+    }
+
+    const rawBody = await upstreamRes.text().catch(() => '');
+    const data = JSON.parse(rawBody) as { choices?: Array<{ message?: { content?: unknown } }> };
+    const content = extractMessageText(data?.choices?.[0]?.message?.content);
+    const parsed = extractJsonFromText(content);
+    const results = normalizeBatchOutput(parsed);
+    if (results.length === 0) {
+      return res.status(502).json({ error: 'Batch returned no valid items', retryable: true });
+    }
+    return res.json({ results, modelUsed: resolvedModelName });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     const statusMatch = message.match(/\b(400|401|402|403|404|429|500|502|503)\b/);
