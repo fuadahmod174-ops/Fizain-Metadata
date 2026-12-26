@@ -169,11 +169,12 @@ export async function runHighSpeedBatch(params: {
   const hasGeminiRoute = pool.some((k) => k.providerId === 'gemini');
   const getTargetBatchSize = (queueLen: number): number => {
     if (hasGeminiRoute) {
-      if (queueLen >= 40) return 10;
-      if (queueLen >= 12) return 6;
-      return Math.min(4, queueLen);
+      if (queueLen >= 40) return 20;
+      if (queueLen >= 10) return 10;
+      return Math.min(5, queueLen);
     }
-    if (queueLen >= 12) return 6;
+    if (queueLen >= 24) return 12;
+    if (queueLen >= 6) return 6;
     return Math.min(3, queueLen);
   };
   const noBatchKeyIds = new Set<string>(
@@ -194,7 +195,7 @@ export async function runHighSpeedBatch(params: {
   let lastOfflineLogAt = 0;
   const initialBatchSize = !isVideo && canUseBatchForAnyReadyKey() ? getTargetBatchSize(files.length) : 1;
   const batchModeLabel =
-    initialBatchSize > 1 ? ` · up to ${initialBatchSize} images/request` : '';
+    initialBatchSize > 1 ? ` · parallel super-batches of ${initialBatchSize}` : '';
   callbacks.onLog(
     makeLog(
       'info',
@@ -303,7 +304,7 @@ export async function runHighSpeedBatch(params: {
       callbacks.onItemsBatch(batch);
     }
   };
-  const flushTimer = window.setInterval(flushPendingItems, 200);
+  const flushTimer = window.setInterval(flushPendingItems, 120);
 
   const hasFasterReadyRoute = (excludeKeyId: string, thresholdMs = 4500): boolean => {
     const now = Date.now();
@@ -886,18 +887,8 @@ export async function runHighSpeedBatch(params: {
     }
   };
 
-  const processFileGroup = async (
-    groupIndices: number[],
-    prefetchIndices: number[]
-  ): Promise<void> => {
-    for (const nextIdx of prefetchIndices) {
-      ensurePrefetched(nextIdx);
-    }
-
-    const preparedResults = await Promise.all(groupIndices.map((idx) => prepareGroupItem(idx)));
-    let remaining = preparedResults.filter(
-      (item): item is PreparedGroupItem => item !== null && !completedFileIndices.has(item.fileIdx)
-    );
+  const processPreparedGroup = async (initialItems: PreparedGroupItem[]): Promise<void> => {
+    let remaining = initialItems.filter((item) => !completedFileIndices.has(item.fileIdx));
 
     if (remaining.length === 0) return;
     if (isVideo || remaining.length === 1) {
@@ -1179,37 +1170,64 @@ export async function runHighSpeedBatch(params: {
       pendingQueue = [];
       retryQueue = [];
 
-      // Dynamic micro-batching: up to 10 images/request on Gemini, 6 on other providers; single-item on retry passes
+      // Non-blocking ready-queue pipeline: decode files in parallel and fire super-batches immediately
+      // without letting one slow EPS/AI/PDF decode hold back the other 99 files!
       const groupSize =
         !isVideo && retryPass === 0 && canUseBatchForAnyReadyKey()
           ? getTargetBatchSize(currentPassQueue.length)
           : 1;
-      const groups: number[][] = [];
-      for (let i = 0; i < currentPassQueue.length; i += groupSize) {
-        groups.push(currentPassQueue.slice(i, i + groupSize));
-      }
 
       for (let i = 0; i < Math.min(prefetchAhead, currentPassQueue.length); i++) {
         ensurePrefetched(currentPassQueue[i]);
       }
 
-      let groupCursor = 0;
-      const workerCount = Math.min(concurrency, groups.length);
-      const workers = Array.from({ length: workerCount }, async () => {
+      const readyQueue: PreparedGroupItem[] = [];
+      let decodeDone = false;
+      let decodeCursor = 0;
+      const decodeWorkerCount = Math.min(isVideo ? 6 : 16, currentPassQueue.length);
+
+      const decodeWorkers = Array.from({ length: decodeWorkerCount }, async () => {
         while (!signal.aborted && !fatalAuthStop) {
-          const cursor = groupCursor++;
-          if (cursor >= groups.length) break;
-          const group = groups[cursor];
-          const prefetchStart = cursor * groupSize + prefetchAhead;
-          const prefetchIndices =
-            prefetchStart >= 0 && prefetchStart < currentPassQueue.length
-              ? currentPassQueue.slice(prefetchStart, prefetchStart + groupSize)
-              : [];
-          await processFileGroup(group, prefetchIndices);
+          const cursor = decodeCursor++;
+          if (cursor >= currentPassQueue.length) break;
+          const fileIdx = currentPassQueue[cursor];
+          const lookAheadIdx = currentPassQueue[cursor + prefetchAhead];
+          if (lookAheadIdx !== undefined) ensurePrefetched(lookAheadIdx);
+          const prepared = await prepareGroupItem(fileIdx);
+          if (prepared && !completedFileIndices.has(prepared.fileIdx)) {
+            readyQueue.push(prepared);
+          }
         }
       });
 
-      await Promise.all(workers);
+      const decodersPromise = Promise.all(decodeWorkers).finally(() => {
+        decodeDone = true;
+      });
+
+      const apiWorkerCount =
+        groupSize > 1
+          ? Math.min(concurrency, Math.max(6, Math.ceil(currentPassQueue.length / groupSize)))
+          : Math.min(concurrency, currentPassQueue.length);
+
+      const apiWorkers = Array.from({ length: apiWorkerCount }, async () => {
+        while (!signal.aborted && !fatalAuthStop) {
+          if (readyQueue.length >= groupSize || (decodeDone && readyQueue.length > 0)) {
+            const batch = readyQueue.splice(0, groupSize);
+            await processPreparedGroup(batch);
+            continue;
+          }
+          if (decodeDone && readyQueue.length === 0) break;
+
+          // Wait up to 120ms for more decoded images to fill a super-batch, then flush immediately
+          await sleep(120, signal);
+          if (!signal.aborted && !fatalAuthStop && readyQueue.length > 0) {
+            const batch = readyQueue.splice(0, groupSize);
+            await processPreparedGroup(batch);
+          }
+        }
+      });
+
+      await Promise.all([decodersPromise, ...apiWorkers]);
 
       if (signal.aborted || fatalAuthStop) {
         break;

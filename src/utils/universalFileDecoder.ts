@@ -23,7 +23,7 @@ export interface DecodedVisualResult {
 const IMAGE_IN_ZIP_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif']);
 const MAX_SCAN_BYTES = 48 * 1024 * 1024;
 const MAX_DECODE_FILE_BYTES = 180 * 1024 * 1024;
-const EXOTIC_DECODE_TIMEOUT_MS = 8500;
+const EXOTIC_DECODE_TIMEOUT_MS = 3500;
 const XMP_HEAD_BYTES = 2 * 1024 * 1024;
 const XMP_TAIL_BYTES = 1536 * 1024;
 

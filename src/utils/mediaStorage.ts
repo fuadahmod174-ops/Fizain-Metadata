@@ -203,7 +203,7 @@ export function uploadFolderFilesToR2InBackground(params: {
     sessionId,
     mode,
     items,
-    concurrency = mode === 'video' ? 6 : 12,
+    concurrency = mode === 'video' ? 3 : 4,
     shouldAbort,
     onFileUploaded,
     onUploadError,

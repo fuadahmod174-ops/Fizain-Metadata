@@ -68,7 +68,7 @@ const PROVIDER_ENDPOINTS: Record<string, string> = {
 
 const GEMINI_FALLBACK_MODELS = [
   'gemini-3.5-flash-lite',
-  'gemini-2.5-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.0-flash',
   'gemini-4-hydrogen',
@@ -420,6 +420,7 @@ app.post('/api/extract', async (req, res) => {
       const preferred =
         modelId === 'gemini-4-hydrogen' ||
         modelId === 'gemini-3.5-flash-lite' ||
+        modelId === 'gemini-3.1-flash-lite' ||
         modelId === 'gemini-2.5-flash'
           ? modelId
           : 'gemini-3.5-flash-lite';
@@ -836,7 +837,7 @@ app.post('/api/extract-batch', async (req, res) => {
       return res.status(400).json({ error: 'Missing batch items payload', retryable: false });
     }
 
-    const batchItems = items.slice(0, 12).filter(
+    const batchItems = items.slice(0, 40).filter(
       (it: unknown): it is { index: number; imageBase64: string; mimeType?: string; filename?: string } =>
         Boolean(
           it &&
@@ -859,7 +860,10 @@ app.post('/api/extract-batch', async (req, res) => {
         ? ' Assets are PSD files/mockups; include psd/template/mockup keywords where accurate.'
         : '';
 
-    const normalizeBatchOutput = (parsed: unknown): Array<{ index: number; metadata: ExtractedPayload }> => {
+    const normalizeBatchOutput = (
+      parsed: unknown,
+      subItems: typeof batchItems
+    ): Array<{ index: number; metadata: ExtractedPayload }> => {
       const root = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as Record<string, unknown>;
       const rawArr = Array.isArray(parsed)
         ? parsed
@@ -868,7 +872,7 @@ app.post('/api/extract-batch', async (req, res) => {
           : Array.isArray(root.results)
             ? root.results
             : [];
-      const validIndices = new Set(batchItems.map((b) => b.index));
+      const validIndices = new Set(subItems.map((b) => b.index));
       const seen = new Set<number>();
       const out: Array<{ index: number; metadata: ExtractedPayload }> = [];
 
@@ -879,7 +883,7 @@ app.post('/api/extract-batch', async (req, res) => {
         const resolvedIdx =
           explicitIdx !== undefined && validIndices.has(explicitIdx)
             ? explicitIdx
-            : batchItems[i]?.index;
+            : subItems[i]?.index;
         if (resolvedIdx === undefined || seen.has(resolvedIdx)) continue;
         try {
           const normalized = normalizeMetadata(entry, isVectorTarget, false);
@@ -892,6 +896,14 @@ app.post('/api/extract-batch', async (req, res) => {
       return out;
     };
 
+    const chunkItems = (list: typeof batchItems, size: number): Array<typeof batchItems> => {
+      const chunks: Array<typeof batchItems> = [];
+      for (let i = 0; i < list.length; i += size) {
+        chunks.push(list.slice(i, i + size));
+      }
+      return chunks;
+    };
+
     if (providerId === 'gemini') {
       const effectiveKey =
         typeof apiKey === 'string' && apiKey.trim().length > 0 ? apiKey.trim() : process.env.GEMINI_API_KEY;
@@ -902,95 +914,121 @@ app.post('/api/extract-batch', async (req, res) => {
       const preferred =
         modelId === 'gemini-4-hydrogen' ||
         modelId === 'gemini-3.5-flash-lite' ||
+        modelId === 'gemini-3.1-flash-lite' ||
         modelId === 'gemini-2.5-flash'
           ? modelId
           : 'gemini-3.5-flash-lite';
-      const candidates = getOrderedGeminiCandidates(preferred, effectiveKey);
 
-      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
-        {
-          text: `Analyze these ${batchItems.length} stock images independently.${formatNote} Return JSON {"items":[...]} with every index.`,
-        },
-      ];
-      for (const b of batchItems) {
-        const safeName = scrubAiText(String(b.filename || 'image.jpg').replace(/[_]+/g, ' ')) || 'image.jpg';
-        parts.push({ text: `Index ${b.index}: "${safeName}"` });
-        parts.push({
-          inlineData: {
-            mimeType: typeof b.mimeType === 'string' && b.mimeType.startsWith('image/') ? b.mimeType : 'image/jpeg',
-            data: b.imageBase64,
+      const runGeminiSubBatch = async (
+        subItems: typeof batchItems
+      ): Promise<{ results: Array<{ index: number; metadata: ExtractedPayload }>; modelUsed: string }> => {
+        const candidates = getOrderedGeminiCandidates(preferred, effectiveKey);
+        const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+          {
+            text: `Analyze these ${subItems.length} stock images independently.${formatNote} Return JSON {"items":[...]} with every index.`,
           },
-        });
-      }
+        ];
+        for (const b of subItems) {
+          const safeName = scrubAiText(String(b.filename || 'image.jpg').replace(/[_]+/g, ' ')) || 'image.jpg';
+          parts.push({ text: `Index ${b.index}: "${safeName}"` });
+          parts.push({
+            inlineData: {
+              mimeType: typeof b.mimeType === 'string' && b.mimeType.startsWith('image/') ? b.mimeType : 'image/jpeg',
+              data: b.imageBase64,
+            },
+          });
+        }
 
-      let lastErr: unknown = null;
-      for (const candidateModel of candidates) {
-        try {
-          const response = await withServerTimeout(
-            aiClient.models.generateContent({
-              model: candidateModel,
-              contents: { parts },
-              config: {
-                systemInstruction: BATCH_SYSTEM_PROMPT,
-                responseMimeType: 'application/json',
-                maxOutputTokens: Math.min(8192, 420 * batchItems.length),
-                temperature: 0.2,
-                ...(candidateModel.startsWith('gemini-2.5-')
-                  ? { thinkingConfig: { thinkingBudget: 0 } }
-                  : candidateModel === 'gemini-4-hydrogen'
-                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                    : {}),
-                responseSchema: {
-                  type: Type.OBJECT,
-                  properties: {
-                    items: {
-                      type: Type.ARRAY,
+        let lastErr: unknown = null;
+        for (const candidateModel of candidates) {
+          try {
+            const response = await withServerTimeout(
+              aiClient.models.generateContent({
+                model: candidateModel,
+                contents: { parts },
+                config: {
+                  systemInstruction: BATCH_SYSTEM_PROMPT,
+                  responseMimeType: 'application/json',
+                  maxOutputTokens: Math.min(8192, 420 * subItems.length),
+                  temperature: 0.2,
+                  ...(candidateModel.startsWith('gemini-2.5-')
+                    ? { thinkingConfig: { thinkingBudget: 0 } }
+                    : candidateModel === 'gemini-4-hydrogen'
+                      ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                      : {}),
+                  responseSchema: {
+                    type: Type.OBJECT,
+                    properties: {
                       items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          index: { type: Type.INTEGER },
-                          title: { type: Type.STRING },
-                          description: { type: Type.STRING },
-                          tags: { type: Type.ARRAY, items: { type: Type.STRING } },
-                          contentType: { type: Type.STRING },
-                          category: { type: Type.STRING },
-                          category2: { type: Type.STRING },
+                        type: Type.ARRAY,
+                        items: {
+                          type: Type.OBJECT,
+                          properties: {
+                            index: { type: Type.INTEGER },
+                            title: { type: Type.STRING },
+                            description: { type: Type.STRING },
+                            tags: { type: Type.ARRAY, items: { type: Type.STRING } },
+                            contentType: { type: Type.STRING },
+                            category: { type: Type.STRING },
+                            category2: { type: Type.STRING },
+                          },
+                          required: ['index', 'title', 'description', 'tags', 'contentType', 'category'],
                         },
-                        required: ['index', 'title', 'description', 'tags', 'contentType', 'category'],
                       },
                     },
+                    required: ['items'],
                   },
-                  required: ['items'],
                 },
-              },
-            }),
-            24000,
-            candidateModel
-          );
+              }),
+              20000,
+              candidateModel
+            );
 
-          const text = response.text ?? '';
-          const parsed = extractJsonFromText(text);
-          const results = normalizeBatchOutput(parsed);
-          if (results.length === 0) {
-            throw new Error('Batch model returned no valid items');
-          }
-          return res.json({ results, modelUsed: candidateModel });
-        } catch (geminiErr: unknown) {
-          lastErr = geminiErr;
-          const msg = geminiErr instanceof Error ? geminiErr.message : String(geminiErr);
-          if (/\b401\b|API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
-            throw geminiErr;
-          }
-          recordGeminiModelFailure(candidateModel, effectiveKey, msg);
-          if (!/\b404\b|not found|\b429\b|RESOURCE_EXHAUSTED|\b500\b|\b502\b|\b503\b|timeout/i.test(msg)) {
-            throw geminiErr;
+            const text = response.text ?? '';
+            const parsed = extractJsonFromText(text);
+            const results = normalizeBatchOutput(parsed, subItems);
+            if (results.length === 0) {
+              throw new Error('Batch model returned no valid items');
+            }
+            return { results, modelUsed: candidateModel };
+          } catch (geminiErr: unknown) {
+            lastErr = geminiErr;
+            const msg = geminiErr instanceof Error ? geminiErr.message : String(geminiErr);
+            if (/\b401\b|API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
+              throw geminiErr;
+            }
+            recordGeminiModelFailure(candidateModel, effectiveKey, msg);
+            if (!/\b404\b|not found|\b429\b|RESOURCE_EXHAUSTED|\b500\b|\b502\b|\b503\b|timeout/i.test(msg)) {
+              throw geminiErr;
+            }
           }
         }
+        throw lastErr;
+      };
+
+      // Fan out super-batches into parallel 10-image Gemini calls directly on Node (no browser 6-socket limit)
+      const subBatches = chunkItems(batchItems, 10);
+      const settled = await Promise.allSettled(subBatches.map((sb) => runGeminiSubBatch(sb)));
+      const merged: Array<{ index: number; metadata: ExtractedPayload }> = [];
+      let usedModel = preferred;
+      let firstErr: unknown = null;
+
+      for (const s of settled) {
+        if (s.status === 'fulfilled') {
+          merged.push(...s.value.results);
+          usedModel = s.value.modelUsed;
+        } else if (!firstErr) {
+          firstErr = s.reason;
+        }
       }
-      throw lastErr;
+
+      if (merged.length === 0) {
+        throw firstErr || new Error('Batch model returned no valid items');
+      }
+      return res.json({ results: merged, modelUsed: usedModel });
     }
 
-    // OpenAI-compatible multi-image batch request
+    // OpenAI-compatible multi-image batch request (with server-side parallel fan-out of 6-image sub-batches)
     const trimmedKey = typeof apiKey === 'string' ? apiKey.trim() : '';
     if (!trimmedKey) {
       return res.status(400).json({ error: `Missing API key for ${providerId}`, retryable: false });
@@ -1013,58 +1051,95 @@ app.post('/api/extract-batch', async (req, res) => {
       headers['Accept'] = 'application/vnd.github+json';
     }
 
-    const userContent: Array<
-      | { type: 'text'; text: string }
-      | { type: 'image_url'; image_url: { url: string; detail?: 'low' } }
-    > = [
-      {
-        type: 'text',
-        text: `Analyze these ${batchItems.length} stock images independently.${formatNote} Return {"items": [...]} with every index.`,
-      },
-    ];
-    for (const b of batchItems) {
-      const safeName = scrubAiText(String(b.filename || 'image.jpg').replace(/[_]+/g, ' ')) || 'image.jpg';
-      const safeMime = typeof b.mimeType === 'string' && b.mimeType.startsWith('image/') ? b.mimeType : 'image/jpeg';
-      userContent.push({ type: 'text', text: `Index ${b.index} — filename hint: "${safeName}"` });
-      userContent.push({
-        type: 'image_url',
-        image_url: {
-          url: `data:${safeMime};base64,${b.imageBase64}`,
-          ...(providerId === 'openai' ? { detail: 'low' } : {}),
+    const runOpenAiSubBatch = async (
+      subItems: typeof batchItems
+    ): Promise<{ results: Array<{ index: number; metadata: ExtractedPayload }>; modelUsed: string }> => {
+      const userContent: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image_url'; image_url: { url: string; detail?: 'low' } }
+      > = [
+        {
+          type: 'text',
+          text: `Analyze these ${subItems.length} stock images independently.${formatNote} Return {"items": [...]} with every index.`,
         },
+      ];
+      for (const b of subItems) {
+        const safeName = scrubAiText(String(b.filename || 'image.jpg').replace(/[_]+/g, ' ')) || 'image.jpg';
+        const safeMime = typeof b.mimeType === 'string' && b.mimeType.startsWith('image/') ? b.mimeType : 'image/jpeg';
+        userContent.push({ type: 'text', text: `Index ${b.index} — filename hint: "${safeName}"` });
+        userContent.push({
+          type: 'image_url',
+          image_url: {
+            url: `data:${safeMime};base64,${b.imageBase64}`,
+            ...(providerId === 'openai' ? { detail: 'low' } : {}),
+          },
+        });
+      }
+
+      const payload: Record<string, unknown> = {
+        model: resolvedModelName,
+        messages: [
+          { role: 'system', content: BATCH_SYSTEM_PROMPT },
+          { role: 'user', content: userContent },
+        ],
+        max_tokens: Math.min(8192, 420 * subItems.length),
+        temperature: 0.2,
+      };
+      if (['openai', 'groq', 'mistral', 'github', 'openrouter'].includes(String(providerId))) {
+        payload.response_format = { type: 'json_object' };
+      }
+      if (providerId === 'openrouter') {
+        payload.reasoning = { enabled: false };
+      }
+      if (providerId === 'groq' && resolvedModelName.includes('qwen')) {
+        payload.reasoning_effort = 'none';
+      }
+
+      const upstreamRes = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(20000),
       });
-    }
 
-    const payload: Record<string, unknown> = {
-      model: resolvedModelName,
-      messages: [
-        { role: 'system', content: BATCH_SYSTEM_PROMPT },
-        { role: 'user', content: userContent },
-      ],
-      max_tokens: Math.min(8192, 420 * batchItems.length),
-      temperature: 0.2,
+      if (!upstreamRes.ok) {
+        const errText = await upstreamRes.text().catch(() => '');
+        const status = upstreamRes.status;
+        const retryAfterMs = parseRetryAfterMs(upstreamRes.headers);
+        const errObj = Object.assign(
+          new Error(`Provider ${providerId} (${status}): ${errText.slice(0, 180)}`),
+          { status, errText, retryAfterMs }
+        );
+        throw errObj;
+      }
+
+      const rawBody = await upstreamRes.text().catch(() => '');
+      const data = JSON.parse(rawBody) as { choices?: Array<{ message?: { content?: unknown } }> };
+      const content = extractMessageText(data?.choices?.[0]?.message?.content);
+      const parsed = extractJsonFromText(content);
+      const results = normalizeBatchOutput(parsed, subItems);
+      if (results.length === 0) {
+        throw Object.assign(new Error('Batch returned no valid items'), { status: 502, errText: '' });
+      }
+      return { results, modelUsed: resolvedModelName };
     };
-    if (['openai', 'groq', 'mistral', 'github', 'openrouter'].includes(String(providerId))) {
-      payload.response_format = { type: 'json_object' };
-    }
-    if (providerId === 'openrouter') {
-      payload.reasoning = { enabled: false };
-    }
-    if (providerId === 'groq' && resolvedModelName.includes('qwen')) {
-      payload.reasoning_effort = 'none';
+
+    const openAiSubBatches = chunkItems(batchItems, 6);
+    const settled = await Promise.allSettled(openAiSubBatches.map((sb) => runOpenAiSubBatch(sb)));
+    const merged: Array<{ index: number; metadata: ExtractedPayload }> = [];
+    let firstErr: (Error & { status?: number; errText?: string; retryAfterMs?: number }) | null = null;
+
+    for (const s of settled) {
+      if (s.status === 'fulfilled') {
+        merged.push(...s.value.results);
+      } else if (!firstErr) {
+        firstErr = s.reason as Error & { status?: number; errText?: string; retryAfterMs?: number };
+      }
     }
 
-    const upstreamRes = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(22000),
-    });
-
-    if (!upstreamRes.ok) {
-      const errText = await upstreamRes.text().catch(() => '');
-      const status = upstreamRes.status;
-      const retryAfterMs = parseRetryAfterMs(upstreamRes.headers);
+    if (merged.length === 0) {
+      const status = firstErr?.status || 502;
+      const errText = firstErr?.errText || firstErr?.message || '';
       const isPermanentBillingOrQuota =
         status === 402 ||
         /insufficient_quota|exceeded your current quota|check your plan and billing|credit balance|out of credits/i.test(
@@ -1075,24 +1150,15 @@ app.post('/api/extract-batch', async (req, res) => {
         (status === 429 || /rate.?limit|too many requests|RPM|TPM/i.test(errText));
       const isAuthErr = status === 401 || status === 403;
       return res.status(status).json({
-        error: `Provider ${providerId} (${status}): ${errText.slice(0, 180)}`,
+        error: firstErr?.message || `Provider ${providerId} (${status})`,
         retryable: !isAuthErr && !isPermanentBillingOrQuota,
         rateLimited: isRateLimited,
         quotaExhausted: isPermanentBillingOrQuota,
         authError: isAuthErr,
-        retryAfterMs,
+        retryAfterMs: firstErr?.retryAfterMs,
       });
     }
-
-    const rawBody = await upstreamRes.text().catch(() => '');
-    const data = JSON.parse(rawBody) as { choices?: Array<{ message?: { content?: unknown } }> };
-    const content = extractMessageText(data?.choices?.[0]?.message?.content);
-    const parsed = extractJsonFromText(content);
-    const results = normalizeBatchOutput(parsed);
-    if (results.length === 0) {
-      return res.status(502).json({ error: 'Batch returned no valid items', retryable: true });
-    }
-    return res.json({ results, modelUsed: resolvedModelName });
+    return res.json({ results: merged, modelUsed: resolvedModelName });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     const statusMatch = message.match(/\b(400|401|402|403|404|429|500|502|503)\b/);
