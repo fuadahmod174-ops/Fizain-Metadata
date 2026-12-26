@@ -1052,21 +1052,17 @@ export async function runHighSpeedBatch(params: {
           if (outcome.action === 'continue') continue;
 
           passLocalErrors += 1;
-          callbacks.onLog(
-            makeLog(
-              'warn',
-              `Retrying ${remaining.length} images individually (${outcome.errMsg.slice(0, 90)})`
-            )
-          );
           callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
 
           if (passLocalErrors >= maxQuickRetriesPerPass) {
             releaseSlot();
-            await Promise.all(remaining.map((item) => processSinglePrepared(item)));
+            for (const it of remaining) {
+              retryQueue.push(it.fileIdx);
+            }
             return;
           }
 
-          await sleep(450 + Math.random() * 250, signal);
+          await sleep(600 + Math.random() * 300, signal);
           continue;
         }
 
@@ -1100,14 +1096,28 @@ export async function runHighSpeedBatch(params: {
         remaining = remaining.filter((it) => !completedFileIndices.has(it.fileIdx));
         if (remaining.length > 0) {
           totalRetries += remaining.length;
-          callbacks.onLog(
-            makeLog(
-              'info',
-              `Completing ${remaining.length} remaining image${remaining.length > 1 ? 's' : ''} individually from batch`
-            )
-          );
-          releaseSlot();
-          await Promise.all(remaining.map((item) => processSinglePrepared(item)));
+          if (remaining.length === 1) {
+            releaseSlot();
+            await processSinglePrepared(remaining[0]);
+          } else {
+            // Re-try remaining items together as a compact batch (avoids 10-20x single-request RPM spikes on low API keys)
+            callbacks.onLog(
+              makeLog(
+                'info',
+                `Retrying ${remaining.length} remaining image${remaining.length > 1 ? 's' : ''} as a compact batch`
+              )
+            );
+            releaseSlot();
+            if (remaining.length <= 10) {
+              passLocalErrors += 1;
+              if (passLocalErrors <= 2) {
+                continue;
+              }
+            }
+            for (const it of remaining) {
+              retryQueue.push(it.fileIdx);
+            }
+          }
         }
         return;
       } catch (err: unknown) {
@@ -1150,11 +1160,13 @@ export async function runHighSpeedBatch(params: {
         callbacks.onLog(
           makeLog(
             'warn',
-            `Batch interrupted (${msg.slice(0, 70)}) — finishing ${remaining.length} images individually`
+            `Batch interrupted (${msg.slice(0, 70)}) — retrying ${remaining.length} images safely in batch queue`
           )
         );
         releaseSlot();
-        await Promise.all(remaining.map((item) => processSinglePrepared(item)));
+        for (const it of remaining) {
+          retryQueue.push(it.fileIdx);
+        }
         return;
       } finally {
         releaseSlot();
@@ -1171,10 +1183,12 @@ export async function runHighSpeedBatch(params: {
       retryQueue = [];
 
       // Non-blocking ready-queue pipeline: decode files in parallel and fire super-batches immediately
-      // without letting one slow EPS/AI/PDF decode hold back the other 99 files!
+      // Keep batching active on retry passes too (prevents low-API RPM spikes from single-item retries!)
       const groupSize =
-        !isVideo && retryPass === 0 && canUseBatchForAnyReadyKey()
-          ? getTargetBatchSize(currentPassQueue.length)
+        !isVideo && canUseBatchForAnyReadyKey()
+          ? currentPassQueue.length > 1
+            ? getTargetBatchSize(currentPassQueue.length)
+            : 1
           : 1;
 
       for (let i = 0; i < Math.min(prefetchAhead, currentPassQueue.length); i++) {

@@ -67,10 +67,9 @@ const PROVIDER_ENDPOINTS: Record<string, string> = {
 };
 
 const GEMINI_FALLBACK_MODELS = [
-  'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
   'gemini-4-hydrogen',
 ];
 
@@ -421,9 +420,9 @@ app.post('/api/extract', async (req, res) => {
         modelId === 'gemini-4-hydrogen' ||
         modelId === 'gemini-3.5-flash-lite' ||
         modelId === 'gemini-3.1-flash-lite' ||
-        modelId === 'gemini-2.5-flash'
+        modelId === 'gemini-3.5-flash'
           ? modelId
-          : 'gemini-3.5-flash-lite';
+          : 'gemini-3.1-flash-lite';
       const candidates = getOrderedGeminiCandidates(preferred, effectiveKey);
 
       let lastErr: unknown = null;
@@ -450,7 +449,7 @@ app.post('/api/extract', async (req, res) => {
                 temperature: 0.2,
                 ...(candidateModel.startsWith('gemini-2.5-')
                   ? { thinkingConfig: { thinkingBudget: 0 } }
-                  : candidateModel === 'gemini-4-hydrogen'
+                  : candidateModel === 'gemini-4-hydrogen' || candidateModel === 'gemini-3.5-flash'
                     ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
                     : {}),
                 responseSchema: {
@@ -915,14 +914,18 @@ app.post('/api/extract-batch', async (req, res) => {
         modelId === 'gemini-4-hydrogen' ||
         modelId === 'gemini-3.5-flash-lite' ||
         modelId === 'gemini-3.1-flash-lite' ||
-        modelId === 'gemini-2.5-flash'
+        modelId === 'gemini-3.5-flash'
           ? modelId
-          : 'gemini-3.5-flash-lite';
+          : 'gemini-3.1-flash-lite';
+      const fastPeers = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
 
       const runGeminiSubBatch = async (
-        subItems: typeof batchItems
+        subItems: typeof batchItems,
+        sbIdx: number
       ): Promise<{ results: Array<{ index: number; metadata: ExtractedPayload }>; modelUsed: string }> => {
-        const candidates = getOrderedGeminiCandidates(preferred, effectiveKey);
+        const startModel =
+          fastPeers.includes(preferred) ? fastPeers[sbIdx % fastPeers.length] : preferred;
+        const candidates = getOrderedGeminiCandidates(startModel, effectiveKey);
         const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
           {
             text: `Analyze these ${subItems.length} stock images independently.${formatNote} Return JSON {"items":[...]} with every index.`,
@@ -953,7 +956,7 @@ app.post('/api/extract-batch', async (req, res) => {
                   temperature: 0.2,
                   ...(candidateModel.startsWith('gemini-2.5-')
                     ? { thinkingConfig: { thinkingBudget: 0 } }
-                    : candidateModel === 'gemini-4-hydrogen'
+                    : candidateModel === 'gemini-4-hydrogen' || candidateModel === 'gemini-3.5-flash'
                       ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
                       : {}),
                   responseSchema: {
@@ -1006,9 +1009,10 @@ app.post('/api/extract-batch', async (req, res) => {
         throw lastErr;
       };
 
-      // Fan out super-batches into parallel 10-image Gemini calls directly on Node (no browser 6-socket limit)
+      // Fan out super-batches into parallel 10-image Gemini calls alternating across fast Flash Lite buckets
+      // to double effective rate-limit capacity on single/low API keys with zero errors
       const subBatches = chunkItems(batchItems, 10);
-      const settled = await Promise.allSettled(subBatches.map((sb) => runGeminiSubBatch(sb)));
+      const settled = await Promise.allSettled(subBatches.map((sb, sbIdx) => runGeminiSubBatch(sb, sbIdx)));
       const merged: Array<{ index: number; metadata: ExtractedPayload }> = [];
       let usedModel = preferred;
       let firstErr: unknown = null;
