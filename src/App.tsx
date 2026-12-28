@@ -1821,14 +1821,31 @@ function WorkspaceApp() {
   };
 
   const purgeRawUploadedFilesAfterExport = useCallback(
-    async (mode: WorkspaceMode, rawSessionId?: string) => {
+    async (
+      mode: WorkspaceMode,
+      sessionIdsToDelete: Array<string | undefined> = [],
+      protectedExportSessionId?: string
+    ) => {
       uploadTokenRef.current[mode] += 1;
       setUploadProgressByMode((prev) => ({ ...prev, [mode]: null }));
       await waitForSessionUploads(mode);
-      if (rawSessionId) {
-        await cleanupR2TempSession(rawSessionId);
+
+      const uniqueIds = Array.from(
+        new Set(
+          sessionIdsToDelete.filter(
+            (id): id is string =>
+              Boolean(id && id.trim() && id !== protectedExportSessionId)
+          )
+        )
+      );
+
+      for (const id of uniqueIds) {
+        clearInMemoryMediaForMode(mode, id);
       }
-      clearInMemoryMediaForMode(mode, rawSessionId);
+      if (uniqueIds.length === 0) {
+        clearInMemoryMediaForMode(mode);
+      }
+
       if (mode === 'video') {
         setVideoFiles([]);
         setVideoResults((prev) => prev.map((r) => ({ ...r, mediaStorageId: undefined })));
@@ -1837,6 +1854,12 @@ function WorkspaceApp() {
         setFiles([]);
         setResults((prev) => prev.map((r) => ({ ...r, mediaStorageId: undefined })));
       }
+
+      await Promise.allSettled([
+        ...uniqueIds.map((id) => cleanupR2TempSession(id)),
+        clearModeMediaFromStorage(mode),
+        clearPersistedThumbsForMode(mode),
+      ]);
     },
     []
   );
@@ -2002,6 +2025,8 @@ function WorkspaceApp() {
         }
       );
 
+      const sessionIdsToPurge = [currentSess?.sessionId, currentSess?.rawSessionId, rawSessionId];
+
       if (shouldSaveZipToR2 && uploadedZips.length > 0 && !options?.keepRawOnFailed) {
         const completedAt = Date.now();
         const cleanedResults = exportItems.map((r) => ({ ...r, mediaStorageId: undefined }));
@@ -2030,10 +2055,9 @@ function WorkspaceApp() {
         setNowMs(Date.now());
         resetModeWorkspaceUI(mode);
 
-        void purgeRawUploadedFilesAfterExport(
-          mode,
-          rawSessionId && rawSessionId !== exportSessionId ? rawSessionId : undefined
-        ).catch(() => {});
+        void purgeRawUploadedFilesAfterExport(mode, sessionIdsToPurge, exportSessionId).catch(
+          () => {}
+        );
       } else if (options?.keepRawOnFailed) {
         const pausedAt = Date.now();
         persistSessionUpdate(
@@ -2048,6 +2072,9 @@ function WorkspaceApp() {
         );
       } else {
         resetModeWorkspaceUI(mode);
+        void purgeRawUploadedFilesAfterExport(mode, sessionIdsToPurge, exportSessionId).catch(
+          () => {}
+        );
       }
 
       const isCsvOnlyExport = outcome.embeddedMediaCount === 0;
@@ -2057,14 +2084,18 @@ function WorkspaceApp() {
           ? ` (${outcome.embeddedMediaCount} embedded ${isVideo ? 'videos' : 'images'} only)`
           : ` + ${outcome.embeddedMediaCount} embedded ${isVideo ? 'videos' : 'images'}`;
 
+      const cleanupNote = !options?.keepRawOnFailed
+        ? ' Uploaded files cleared from web & R2.'
+        : '';
+
       const summaryToast =
         uploadedZips.length > 0 && !options?.keepRawOnFailed
-          ? `Saved ${uploadedZips.map((z) => z.filename).join(', ')}${embeddedNote} to Saved Files for 2h. Workspace reset for your next batch.`
+          ? `Saved ${uploadedZips.map((z) => z.filename).join(', ')}${embeddedNote} to Saved Files for 2h.${cleanupNote}`
           : uploadedZips.length > 0
             ? `Downloaded ${outcome.downloadName}${embeddedNote}. Saved on web for 2h.`
             : outcome.mode === 'folder'
-              ? `Downloaded ${outcome.fileCount} CSVs${embeddedNote} in ${outcome.downloadName}.`
-              : `Downloaded ${outcome.downloadName}${embeddedNote} to Downloads.`;
+              ? `Downloaded ${outcome.fileCount} CSVs${embeddedNote} in ${outcome.downloadName}.${cleanupNote}`
+              : `Downloaded ${outcome.downloadName}${embeddedNote} to Downloads.${cleanupNote}`;
 
       setExportCompletePopup({
         filenames:
