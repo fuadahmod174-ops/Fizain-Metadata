@@ -23,6 +23,37 @@ export interface VideoStoryboardPayload {
   durationSec?: number;
   width?: number;
   height?: number;
+  hasTransparency?: boolean;
+}
+
+async function detectVideoHasTransparency(file: File): Promise<boolean> {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (!['mov', 'webm', 'mkv'].includes(ext)) return false;
+  try {
+    const headBytes = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+    if (ext === 'mov') {
+      // Apple ProRes 4444 / 4444 XQ FourCCs carry alpha channels
+      const latin = new TextDecoder('latin1').decode(headBytes);
+      if (latin.includes('ap4h') || latin.includes('ap4x') || latin.includes('argb')) {
+        return true;
+      }
+    } else if (ext === 'webm' || ext === 'mkv') {
+      // Matroska/WebM EBML AlphaMode element (0x53 0xC0 0x81 0x01)
+      for (let i = 0; i + 3 < headBytes.length; i++) {
+        if (
+          headBytes[i] === 0x53 &&
+          headBytes[i + 1] === 0xc0 &&
+          headBytes[i + 2] === 0x81 &&
+          headBytes[i + 3] === 0x01
+        ) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // ignore header read failures
+  }
+  return false;
 }
 
 export function isSupportedVideoFile(file: File): boolean {
@@ -264,31 +295,40 @@ export async function extractVideoStoryboardForAI(file: File): Promise<VideoStor
       throw new Error(`Failed to encode storyboard for ${file.name}`);
     }
 
+    const hasTransparency = await detectVideoHasTransparency(file);
     return {
       base64,
       mimeType: 'image/jpeg',
       durationSec: duration > 0 ? Number(duration.toFixed(1)) : undefined,
       width: srcW,
       height: srcH,
+      hasTransparency,
     };
   } catch {
     try {
+      const hasTransparency = await detectVideoHasTransparency(file);
       const { decodeNonNativeFileToBase64, extractEmbeddedMetadataHints } = await import(
         './universalFileDecoder'
       );
-      const decoded = await decodeNonNativeFileToBase64(file);
+      const decoded = await Promise.race([
+        decodeNonNativeFileToBase64(file),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+      ]);
       if (decoded) {
-        return { base64: decoded, mimeType: 'image/jpeg' };
+        return { base64: decoded, mimeType: 'image/jpeg', hasTransparency };
       }
-      const hints = await extractEmbeddedMetadataHints(file);
+      const hints = await Promise.race([
+        extractEmbeddedMetadataHints(file),
+        new Promise<string[]>((resolve) => window.setTimeout(() => resolve([]), 2000)),
+      ]);
       const fallbackBase64 = renderFallbackDescriptorJpeg(file, 'STOCK VIDEO', hints);
       if (fallbackBase64) {
-        return { base64: fallbackBase64, mimeType: 'image/jpeg' };
+        return { base64: fallbackBase64, mimeType: 'image/jpeg', hasTransparency };
       }
     } catch {
       const fallbackBase64 = renderFallbackDescriptorJpeg(file, 'STOCK VIDEO');
       if (fallbackBase64) {
-        return { base64: fallbackBase64, mimeType: 'image/jpeg' };
+        return { base64: fallbackBase64, mimeType: 'image/jpeg', hasTransparency: false };
       }
     }
     throw new Error(`Unable to prepare preview for ${file.name}`);

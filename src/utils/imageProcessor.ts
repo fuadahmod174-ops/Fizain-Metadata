@@ -41,6 +41,7 @@ export interface EncodedPreviewResult {
   base64: string;
   mimeType: string;
   previewSource?: PreviewSourceKind;
+  hasTransparency?: boolean;
 }
 
 // Bounded browser-memory LRU preview cache (keeps decoded EPS/AI/PSD/image previews in RAM
@@ -346,18 +347,78 @@ export async function readDroppedItems(
   return readDroppedFilesByPredicate(dataTransfer, isSupportedImageFile, 'files');
 }
 
+function withDecodeTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(label)), ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+const ALPHA_CAPABLE_IMAGE_EXTS = new Set(['png', 'webp', 'gif', 'svg', 'ico', 'tif', 'tiff', 'psd', 'psb']);
+
+function detectCanvasSourceTransparency(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number
+): boolean {
+  const sampleW = Math.max(1, Math.min(48, Math.round(srcW || 48)));
+  const sampleH = Math.max(1, Math.min(48, Math.round(srcH || 48)));
+  const canvas = document.createElement('canvas');
+  canvas.width = sampleW;
+  canvas.height = sampleH;
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.clearRect(0, 0, sampleW, sampleH);
+    ctx.drawImage(source, 0, 0, sampleW, sampleH);
+    const data = ctx.getImageData(0, 0, sampleW, sampleH).data;
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] < 250) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
 function loadImageElement(file: Blob, filename: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () => {
+    let settled = false;
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
       URL.revokeObjectURL(url);
-      resolve(img);
+      if (err) {
+        img.src = '';
+        reject(err);
+      } else {
+        resolve(img);
+      }
     };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error(`Unable to decode ${filename}`));
-    };
+    const timer = window.setTimeout(() => {
+      finish(new Error(`Timed out decoding ${filename}`));
+    }, 5000);
+    img.onload = () => finish();
+    img.onerror = () => finish(new Error(`Unable to decode ${filename}`));
     img.src = url;
   });
 }
@@ -548,12 +609,13 @@ async function decodeFileToPreviewUncached(file: File): Promise<EncodedPreviewRe
 
     try {
       // Hardware/native downscaled decode skips allocating huge multi-MB full-res bitmaps in RAM!
-      bitmap = STANDARD_RASTER_EXTS.has(ext)
-        ? await createImageBitmap(file, {
+      const rawBitmapPromise = STANDARD_RASTER_EXTS.has(ext)
+        ? createImageBitmap(file, {
             resizeWidth: 288,
             resizeQuality: 'low',
           }).catch(() => createImageBitmap(file))
-        : await createImageBitmap(file);
+        : createImageBitmap(file);
+      bitmap = await withDecodeTimeout(rawBitmapPromise, 4500, `Timed out decoding ${file.name}`);
       source = bitmap;
       srcW = bitmap.width || 288;
       srcH = bitmap.height || 288;
@@ -564,14 +626,18 @@ async function decodeFileToPreviewUncached(file: File): Promise<EncodedPreviewRe
       srcH = imgEl.naturalHeight || imgEl.height || 288;
     }
 
+    const hasTransparency = ALPHA_CAPABLE_IMAGE_EXTS.has(ext)
+      ? detectCanvasSourceTransparency(source, srcW, srcH)
+      : false;
+
     const base64 = await encodeNormalizedJpegFast(source, srcW, srcH, 288, 0.48);
     if (base64.length > 0 && base64.length <= MAX_BASE64_CHARS) {
-      return { base64, mimeType: 'image/jpeg', previewSource: 'native' };
+      return { base64, mimeType: 'image/jpeg', previewSource: 'native', hasTransparency };
     }
 
     const compactBase64 = await encodeNormalizedJpegFast(source, srcW, srcH, 256, 0.4);
     if (compactBase64.length > 0) {
-      return { base64: compactBase64, mimeType: 'image/jpeg', previewSource: 'native' };
+      return { base64: compactBase64, mimeType: 'image/jpeg', previewSource: 'native', hasTransparency };
     }
   } catch {
     try {
@@ -620,7 +686,18 @@ export async function compressImageForAI(file: File): Promise<EncodedPreviewResu
     if (existing) return existing;
   }
 
-  const promise = decodeFileToPreviewUncached(file)
+  const promise = withDecodeTimeout(
+    decodeFileToPreviewUncached(file),
+    10000,
+    `Preview decode timeout for ${file.name}`
+  )
+    .catch((): EncodedPreviewResult => {
+      const descriptor = renderFallbackDescriptorJpeg(file, 'STOCK ASSET');
+      if (descriptor) {
+        return { base64: descriptor, mimeType: 'image/jpeg', hasTransparency: false };
+      }
+      throw new Error(`Unable to prepare preview for ${file.name}`);
+    })
     .then((result) => {
       if (file.size > 0) {
         setCachedPreview(file, result);

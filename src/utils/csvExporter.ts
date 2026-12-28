@@ -14,6 +14,7 @@ import {
   filterProhibitedKeywordsForPlatform,
   filterUniversalProhibitedTags,
   isProhibitedKeywordForPlatform,
+  isTransparencyDependentKeyword,
   isUniversalProhibitedTag,
 } from './prohibitedKeywords';
 
@@ -279,6 +280,8 @@ export interface ExtractedMetadataItem {
   category2?: string;
   modelUsed: string;
   attempts: number;
+  hasTransparency?: boolean;
+  editorial?: boolean;
 }
 
 const ADOBE_CATEGORY_MAP: Record<string, number> = {
@@ -827,6 +830,7 @@ interface PrecomputedCsvRow {
   titleFull: string;
   freepikTitle100: string;
   desc300: string;
+  desc500: string;
   desc250: string;
   shutterstockDesc200: string;
   descFull: string;
@@ -848,7 +852,10 @@ function buildPlatformKeywordString(
   minCount: number,
   maxCount: number
 ): string {
-  const filtered = filterProhibitedKeywordsForPlatform(row.cleanTags, platformId, mediaMode);
+  let filtered = filterProhibitedKeywordsForPlatform(row.cleanTags, platformId, mediaMode);
+  if (platformId === 'pond5' && !row.sourceItem.hasTransparency) {
+    filtered = filtered.filter((kw) => !isTransparencyDependentKeyword(kw));
+  }
   const padded = padKeywordsToMinimum(
     filtered,
     row.titleFull,
@@ -858,7 +865,11 @@ function buildPlatformKeywordString(
     maxCount,
     platformId
   );
-  return padded.slice(0, maxCount).join(', ');
+  const finalTags =
+    platformId === 'pond5' && !row.sourceItem.hasTransparency
+      ? padded.filter((kw) => !isTransparencyDependentKeyword(kw))
+      : padded;
+  return finalTags.slice(0, maxCount).join(', ');
 }
 
 function precomputeCsvRows(
@@ -943,6 +954,7 @@ function precomputeCsvRows(
       titleFull,
       freepikTitle100,
       desc300: truncateWordSafe(descFull, 300),
+      desc500: truncateWordSafe(descFull, 500),
       desc250: truncateWordSafe(descFull, 250),
       shutterstockDesc200: ensureShutterstockDescription(descFull, titleFull, rawCategory, mediaMode),
       descFull,
@@ -1221,11 +1233,14 @@ function buildPlatformCsvFromPrecomputed(
     }
 
     case 'pond5': {
-      // Pond5 contributor CSV schema
+      // Pond5 official CSV schema (video & images): UTF-8, exact originalfilename (never clipid + filename),
+      // 40-80 char title, up to 500 char description, 5-50 keywords (no alpha channel / chroma key unless
+      // the file actually has transparency), editorial = "no" for non-editorial assets.
       rows.push(toCsvRow(['originalfilename', 'title', 'description', 'keywords', 'editorial']));
       for (const r of precomputed) {
         const keywords = buildPlatformKeywordString(r, 'pond5', mediaMode, 5, 50);
-        rows.push(toCsvRow([pickName(r), r.title80, r.desc300, keywords, 'no']));
+        const pond5Editorial = r.sourceItem.editorial ? 'yes' : 'no';
+        rows.push(toCsvRow([pickName(r), r.title80, r.desc500, keywords, pond5Editorial]));
       }
       break;
     }

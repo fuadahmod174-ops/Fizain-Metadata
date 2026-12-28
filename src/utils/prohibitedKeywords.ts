@@ -615,6 +615,26 @@ const VIDEO_ALLOWED_RESOLUTION_TAGS = new Set<string>([
   'slow motion',
 ]);
 
+/**
+ * Keywords that falsely imply transparency / compositing matte on opaque clips or images.
+ * Stripped on Pond5 unless the file is actually detected to have an alpha/transparency channel.
+ */
+const TRANSPARENCY_DEPENDENT_KEYWORDS = new Set<string>([
+  'alpha channel',
+  'alpha transparency',
+  'with alpha',
+  'chroma key',
+  'chromakey',
+  'chroma keying',
+]);
+
+export const isTransparencyDependentKeyword = (tag: string): boolean => {
+  const norm = normalize(tag);
+  if (!norm) return false;
+  if (TRANSPARENCY_DEPENDENT_KEYWORDS.has(norm)) return true;
+  return /\b(?:alpha\s+channel|chroma\s*key(?:ing)?)\b/i.test(norm);
+};
+
 const SUBSTRING_TRADEMARK_PATTERNS: RegExp[] = [
   /\b(shutterstock|istock(?:photo)?|getty\s?images?|adobe\s?stock|freepik|vecteezy|dreamstime|123rf|pond5|alamy|depositphotos|envato|miricanvas|pngtree|pikbest|bigstock(?:photo)?|canva)\b/i,
   /\b(royalty[\s-]?free|copyright[\s-]?free|free\s+download|no\s+watermark|stock\s+(?:photo|image|vector|footage|video))\b/i,

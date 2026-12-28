@@ -242,6 +242,7 @@ export async function runHighSpeedBatch(params: {
     durationSec?: number;
     width?: number;
     height?: number;
+    hasTransparency?: boolean;
   };
 
   type PreparedGroupItem = {
@@ -392,7 +393,8 @@ export async function runHighSpeedBatch(params: {
     }
 
     const soonest = cooling[0];
-    const waitMs = Math.max(250, Math.min(65000, (soonest.cooldownUntil || now) - now));
+    // Cap wait window to 8s so workers wake up quickly and retry instead of appearing frozen for 60s
+    const waitMs = Math.max(250, Math.min(8000, (soonest.cooldownUntil || now) - now));
     return { key: soonest, waitMs };
   };
 
@@ -427,6 +429,9 @@ export async function runHighSpeedBatch(params: {
       category2: metadata.category2,
       modelUsed,
       attempts: totalTries,
+      ...(typeof pItem.compressed.hasTransparency === 'boolean'
+        ? { hasTransparency: pItem.compressed.hasTransparency }
+        : {}),
     };
 
     completedFileIndices.add(pItem.fileIdx);
@@ -472,7 +477,7 @@ export async function runHighSpeedBatch(params: {
       activeKey.slowStrikes += 1;
       if (activeKey.slowStrikes >= 2) {
         activeKey.status = 'cooldown';
-        activeKey.cooldownUntil = Date.now() + 45000;
+        activeKey.cooldownUntil = Date.now() + 12000;
         callbacks.onKeyStatusChange(activeKey.id, {
           status: 'cooldown',
           cooldownUntil: activeKey.cooldownUntil,
@@ -573,11 +578,11 @@ export async function runHighSpeedBatch(params: {
       // Smoothly scale down concurrency on rate limit without permanently crippling throughput
       activeKey.maxInFlight =
         activeKey.consecutive429s >= 3
-          ? 1
+          ? Math.min(2, Math.max(1, getDefaultConcurrency(activeKey.providerId)))
           : Math.max(2, Math.floor(activeKey.maxInFlight * 0.6));
-      const computedCooldown =
-        payload.retryAfterMs ||
-        Math.min(60000, 6000 * Math.pow(1.75, Math.max(0, activeKey.consecutive429s - 1)));
+      const computedCooldown = payload.retryAfterMs
+        ? Math.min(15000, Math.max(2500, payload.retryAfterMs))
+        : Math.min(12000, 3000 * Math.pow(1.5, Math.max(0, activeKey.consecutive429s - 1)));
 
       activeKey.status = 'cooldown';
       activeKey.cooldownUntil = Math.max(activeKey.cooldownUntil || 0, now + computedCooldown);
@@ -637,7 +642,12 @@ export async function runHighSpeedBatch(params: {
       const pendingCompression =
         compressedCache.get(fileIdx) ?? prepareMediaPayload(entry, mediaStorageId);
       compressedCache.delete(fileIdx);
-      compressed = await pendingCompression;
+      compressed = await Promise.race([
+        pendingCompression,
+        new Promise<never>((_, reject) =>
+          window.setTimeout(() => reject(new Error('Decode timeout')), 12000)
+        ),
+      ]);
     } catch {
       compressedCache.delete(fileIdx);
       await sleep(250, signal);
@@ -827,10 +837,12 @@ export async function runHighSpeedBatch(params: {
         if (timedOutAsSlow) {
           slowSwitches++;
           activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, timeoutMs + 5000);
-          activeKey.status = 'cooldown';
-          activeKey.cooldownUntil = Date.now() + 60000;
+          if (hasFasterReadyRoute(activeKey.id, 12000)) {
+            activeKey.status = 'cooldown';
+            activeKey.cooldownUntil = Date.now() + 12000;
+          }
           callbacks.onKeyStatusChange(activeKey.id, {
-            status: 'cooldown',
+            status: activeKey.status,
             cooldownUntil: activeKey.cooldownUntil,
             avgLatencyMs: activeKey.avgLatencyMs,
             lastError: 'Slow response — moved to faster model',
@@ -1013,11 +1025,11 @@ export async function runHighSpeedBatch(params: {
         if (!response.ok || !Array.isArray(payload.results) || payload.results.length === 0) {
           // If the provider rejects multi-image requests, disable batching for this key & fall back per-item
           const isMultiImageUnsupported =
-            response.status === 400 ||
-            response.status === 404 ||
-            response.status === 405 ||
-            response.status === 502 ||
-            /batch mode unsupported|batch returned no valid items/i.test(payload.error || rawText);
+            activeKey.providerId !== 'gemini' &&
+            (response.status === 400 ||
+              response.status === 404 ||
+              response.status === 405 ||
+              /batch mode unsupported/i.test(payload.error || rawText));
 
           if (
             isMultiImageUnsupported &&
@@ -1111,6 +1123,7 @@ export async function runHighSpeedBatch(params: {
             if (remaining.length <= 10) {
               passLocalErrors += 1;
               if (passLocalErrors <= 2) {
+                await sleep(350, signal);
                 continue;
               }
             }
@@ -1127,10 +1140,12 @@ export async function runHighSpeedBatch(params: {
         if (timedOutAsSlow) {
           slowSwitches++;
           activeKey.avgLatencyMs = Math.max(activeKey.avgLatencyMs ?? 1600, timeoutMs + 5000);
-          activeKey.status = 'cooldown';
-          activeKey.cooldownUntil = Date.now() + 60000;
+          if (hasFasterReadyRoute(activeKey.id, 12000)) {
+            activeKey.status = 'cooldown';
+            activeKey.cooldownUntil = Date.now() + 12000;
+          }
           callbacks.onKeyStatusChange(activeKey.id, {
-            status: 'cooldown',
+            status: activeKey.status,
             cooldownUntil: activeKey.cooldownUntil,
             avgLatencyMs: activeKey.avgLatencyMs,
             lastError: 'Slow response — moved to faster model',
@@ -1174,22 +1189,30 @@ export async function runHighSpeedBatch(params: {
     }
   };
 
+  let stalledPasses = 0;
   // Pause background R2 uploads while AI batch runs so extraction gets 100% of upload bandwidth & HTTP sockets
   setBackgroundUploadsPaused(true);
   try {
     while (!signal.aborted && !fatalAuthStop && pendingQueue.length > 0) {
-      const currentPassQueue = pendingQueue;
+      const currentPassQueue = Array.from(
+        new Set(pendingQueue.filter((idx) => !completedFileIndices.has(idx) && !permanentDecodeFailedIndices.has(idx)))
+      );
+      if (currentPassQueue.length === 0) break;
+      const completedAtPassStart = completedFileIndices.size;
       pendingQueue = [];
       retryQueue = [];
 
-      // Non-blocking ready-queue pipeline: decode files in parallel and fire super-batches immediately
-      // Keep batching active on retry passes too (prevents low-API RPM spikes from single-item retries!)
-      const groupSize =
+      // Non-blocking ready-queue pipeline: decode files in parallel and fire super-batches immediately.
+      // Progressively shrink batch size on retry passes so oversized/TPM-hitting batches never loop forever.
+      const baseGroupSize =
         !isVideo && canUseBatchForAnyReadyKey()
           ? currentPassQueue.length > 1
             ? getTargetBatchSize(currentPassQueue.length)
             : 1
           : 1;
+      const maxRetryGroupCap =
+        retryPass === 0 ? baseGroupSize : retryPass === 1 ? 6 : retryPass === 2 ? 3 : 1;
+      const groupSize = Math.max(1, Math.min(baseGroupSize, maxRetryGroupCap));
 
       for (let i = 0; i < Math.min(prefetchAhead, currentPassQueue.length); i++) {
         ensurePrefetched(currentPassQueue[i]);
@@ -1247,17 +1270,62 @@ export async function runHighSpeedBatch(params: {
         break;
       }
 
-      if (retryQueue.length > 0) {
+      const uniqueRetry = Array.from(
+        new Set(retryQueue.filter((idx) => !completedFileIndices.has(idx) && !permanentDecodeFailedIndices.has(idx)))
+      );
+      if (uniqueRetry.length > 0) {
+        const madeProgress = completedFileIndices.size > completedAtPassStart;
+        stalledPasses = madeProgress ? 0 : stalledPasses + 1;
+
+        if (stalledPasses >= 4) {
+          callbacks.onLog(
+            makeLog(
+              'error',
+              `Stopped retry loop after ${stalledPasses} stalled passes with no progress (${uniqueRetry.length} ${itemNoun} remaining).`
+            )
+          );
+          for (const idx of uniqueRetry) {
+            const entry = files[idx];
+            const fallbackFile =
+              entry instanceof File
+                ? entry
+                : entry.file ?? new File([], entry.name, { type: entry.mimeType || 'application/octet-stream' });
+            failedFiles.push({
+              file: fallbackFile,
+              storageId: !(entry instanceof File) ? entry.storageId : undefined,
+              reason: lastErrorByIdx[idx] || 'Repeatedly stalled during generation',
+            });
+            permanentDecodeFailedIndices.add(idx);
+          }
+          break;
+        }
+
+        // Automatically clear transient key cooldowns/strikes on stalled retry passes
+        // (mirrors the fresh state that refreshing the page used to trigger)
+        if (stalledPasses >= 1) {
+          for (const k of pool) {
+            if (k.status === 'cooldown') {
+              k.status = 'ready';
+              k.cooldownUntil = 0;
+              k.consecutive429s = 0;
+              k.slowStrikes = 0;
+              k.maxInFlight = Math.min(getDefaultConcurrency(k.providerId), Math.max(4, k.maxInFlight));
+              callbacks.onKeyStatusChange(k.id, { status: 'ready', cooldownUntil: 0 });
+            }
+          }
+        }
+
         retryPass += 1;
-        pendingQueue = retryQueue;
+        pendingQueue = uniqueRetry;
         retryQueue = [];
-        const passPauseMs = Math.min(10000, 900 * retryPass);
+        const passPauseMs = Math.min(6000, 800 * retryPass);
         callbacks.onLog(
           makeLog(
             'warn',
-            `Auto-retry pass #${retryPass}: ${pendingQueue.length} remaining ${itemNoun} queued until all files complete (resuming in ${(
-              passPauseMs / 1000
-            ).toFixed(1)}s)...`
+            `Auto-retry pass #${retryPass}: ${pendingQueue.length} remaining ${itemNoun} queued (batch size ${Math.max(
+              1,
+              Math.min(groupSize, retryPass === 1 ? 6 : retryPass === 2 ? 3 : 1)
+            )}, resuming in ${(passPauseMs / 1000).toFixed(1)}s)...`
           )
         );
         await waitWhileOffline();
