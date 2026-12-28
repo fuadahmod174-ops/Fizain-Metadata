@@ -905,10 +905,15 @@ function precomputeCsvRows(
       !useOriginalFilenames && scrubAiFilenames
         ? sanitizeFilenameAgainstAiSignatures(resolvedName, titleFull)
         : resolvedName;
-    if (!rawFname) continue;
+    const safeRawFname =
+      rawFname ||
+      convertFilenameExtension(
+        item.originalFilename || `asset_${rows.length + 1}`,
+        targetFormat
+      );
     const fname = useOriginalFilenames
-      ? originalFname || makeUniqueFilename(rawFname, seenFilenames)
-      : makeUniqueFilename(rawFname, seenFilenames);
+      ? originalFname || makeUniqueFilename(safeRawFname, seenFilenames)
+      : makeUniqueFilename(safeRawFname, seenFilenames);
 
     const descFull = humanizeCopy(item.description || titleFull) || titleFull;
     const rawCategory = cleanSingleLine(item.category) || 'Backgrounds';

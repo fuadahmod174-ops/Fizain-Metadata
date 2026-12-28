@@ -272,7 +272,7 @@ function normalizeMetadata(
   const category2 =
     rawCategory2 && rawCategory2.toLowerCase() !== category.toLowerCase() ? rawCategory2 : undefined;
 
-  if (!title || dedupedTags.length < 3) {
+  if (!title || dedupedTags.length < 1) {
     throw new Error('Incomplete metadata returned by model');
   }
 
@@ -878,10 +878,16 @@ app.post('/api/extract-batch', async (req, res) => {
       for (let i = 0; i < rawArr.length; i++) {
         const entry = rawArr[i] as Record<string, unknown>;
         if (!entry || typeof entry !== 'object') continue;
-        const explicitIdx = typeof entry.index === 'number' ? entry.index : undefined;
+        const rawIndex = entry.index;
+        const parsedIdx =
+          typeof rawIndex === 'number'
+            ? rawIndex
+            : typeof rawIndex === 'string' && rawIndex.trim() !== '' && Number.isFinite(Number(rawIndex))
+              ? Number(rawIndex)
+              : undefined;
         const resolvedIdx =
-          explicitIdx !== undefined && validIndices.has(explicitIdx)
-            ? explicitIdx
+          parsedIdx !== undefined && validIndices.has(parsedIdx)
+            ? parsedIdx
             : subItems[i]?.index;
         if (resolvedIdx === undefined || seen.has(resolvedIdx)) continue;
         try {

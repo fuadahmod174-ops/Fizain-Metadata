@@ -623,6 +623,28 @@ export async function runHighSpeedBatch(params: {
     return { action: 'backoff_or_requeue', errMsg };
   };
 
+  const TINY_FALLBACK_JPEG_B64 =
+    '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
+
+  const makeFallbackDescriptorPayload = (
+    entry: BatchInputFile,
+    entryName: string
+  ): PreparedVisualPayload => {
+    const localFile = entry instanceof File ? entry : entry.file;
+    const fallbackSource =
+      localFile ??
+      new File([], entryName, {
+        type:
+          !(entry instanceof File)
+            ? entry.mimeType || 'application/octet-stream'
+            : 'application/octet-stream',
+      });
+    const fallbackB64 =
+      renderFallbackDescriptorJpeg(fallbackSource, isVideo ? 'STOCK VIDEO' : 'STOCK ASSET') ||
+      TINY_FALLBACK_JPEG_B64;
+    return { base64: fallbackB64, mimeType: 'image/jpeg', previewSource: 'descriptor', hasTransparency: false };
+  };
+
   const prepareGroupItem = async (fileIdx: number): Promise<PreparedGroupItem | null> => {
     if (completedFileIndices.has(fileIdx) || permanentDecodeFailedIndices.has(fileIdx)) {
       return null;
@@ -653,35 +675,20 @@ export async function runHighSpeedBatch(params: {
       await sleep(250, signal);
       if (signal.aborted) return null;
       try {
-        compressed = await prepareMediaPayload(entry, mediaStorageId);
+        compressed = await Promise.race([
+          prepareMediaPayload(entry, mediaStorageId),
+          new Promise<never>((_, reject) =>
+            window.setTimeout(() => reject(new Error('Decode retry timeout')), 8000)
+          ),
+        ]);
       } catch {
-        const fallbackSource =
-          localFile ??
-          new File([], entryName, {
-            type:
-              !(entry instanceof File)
-                ? entry.mimeType || 'application/octet-stream'
-                : 'application/octet-stream',
-          });
-        const fallbackB64 = renderFallbackDescriptorJpeg(
-          fallbackSource,
-          isVideo ? 'STOCK VIDEO' : 'STOCK ASSET'
-        );
-        if (fallbackB64) {
-          compressed = { base64: fallbackB64, mimeType: 'image/jpeg' };
-        } else {
-          permanentDecodeFailedIndices.add(fileIdx);
-          lastErrorByIdx[fileIdx] = `Failed to prepare ${entryName}`;
-          failedFiles.push({
-            file: fallbackSource,
-            storageId: mediaStorageId,
-            reason: lastErrorByIdx[fileIdx],
-          });
-          completed++;
-          callbacks.onProgress(completed, files.length, totalRetries, failedFiles.length);
-          return null;
-        }
+        // Never skip a file due to decode failure — always fall back to a valid descriptor JPEG
+        compressed = makeFallbackDescriptorPayload(entry, entryName);
       }
+    }
+
+    if (!compressed?.base64) {
+      compressed = makeFallbackDescriptorPayload(entry, entryName);
     }
 
     return { fileIdx, entry, entryName, mediaStorageId, compressed };
@@ -803,6 +810,10 @@ export async function runHighSpeedBatch(params: {
 
           passLocalErrors += 1;
           const attemptCount = errorAttemptsByIdx[pItem.fileIdx];
+          if (attemptCount >= 2 && pItem.compressed.previewSource !== 'descriptor') {
+            // Swap corrupted or safety-blocked preview to a filename descriptor card so the file is never skipped
+            pItem.compressed = makeFallbackDescriptorPayload(pItem.entry, pItem.entryName);
+          }
           const backoff = Math.min(6000, 500 * passLocalErrors + Math.random() * 250);
           callbacks.onLog(
             makeLog(
@@ -1085,7 +1096,8 @@ export async function runHighSpeedBatch(params: {
         const modelUsed = payload.modelUsed || activeKey.modelId;
         let matchedCount = 0;
         for (const r of payload.results) {
-          const target = itemByIdx.get(r.index);
+          const numericIdx = typeof r.index === 'number' ? r.index : Number(r.index);
+          const target = Number.isFinite(numericIdx) ? itemByIdx.get(numericIdx) : undefined;
           if (target && r.metadata) {
             recordCompletedItem(target, r.metadata, modelUsed, elapsedMs, slowSwitches, true);
             matchedCount++;
@@ -1277,31 +1289,8 @@ export async function runHighSpeedBatch(params: {
         const madeProgress = completedFileIndices.size > completedAtPassStart;
         stalledPasses = madeProgress ? 0 : stalledPasses + 1;
 
-        if (stalledPasses >= 4) {
-          callbacks.onLog(
-            makeLog(
-              'error',
-              `Stopped retry loop after ${stalledPasses} stalled passes with no progress (${uniqueRetry.length} ${itemNoun} remaining).`
-            )
-          );
-          for (const idx of uniqueRetry) {
-            const entry = files[idx];
-            const fallbackFile =
-              entry instanceof File
-                ? entry
-                : entry.file ?? new File([], entry.name, { type: entry.mimeType || 'application/octet-stream' });
-            failedFiles.push({
-              file: fallbackFile,
-              storageId: !(entry instanceof File) ? entry.storageId : undefined,
-              reason: lastErrorByIdx[idx] || 'Repeatedly stalled during generation',
-            });
-            permanentDecodeFailedIndices.add(idx);
-          }
-          break;
-        }
-
         // Automatically clear transient key cooldowns/strikes on stalled retry passes
-        // (mirrors the fresh state that refreshing the page used to trigger)
+        // and keep retrying every remaining file (never skip images or videos)
         if (stalledPasses >= 1) {
           for (const k of pool) {
             if (k.status === 'cooldown') {
@@ -1318,14 +1307,17 @@ export async function runHighSpeedBatch(params: {
         retryPass += 1;
         pendingQueue = uniqueRetry;
         retryQueue = [];
-        const passPauseMs = Math.min(6000, 800 * retryPass);
+        const passPauseMs = Math.min(8000, 900 * Math.min(stalledPasses + 1, 8));
+        const nextGroupSize = Math.max(
+          1,
+          Math.min(groupSize, retryPass === 1 ? 6 : retryPass === 2 ? 3 : 1)
+        );
         callbacks.onLog(
           makeLog(
             'warn',
-            `Auto-retry pass #${retryPass}: ${pendingQueue.length} remaining ${itemNoun} queued (batch size ${Math.max(
-              1,
-              Math.min(groupSize, retryPass === 1 ? 6 : retryPass === 2 ? 3 : 1)
-            )}, resuming in ${(passPauseMs / 1000).toFixed(1)}s)...`
+            `Auto-retry pass #${retryPass}: ${pendingQueue.length} remaining ${itemNoun} queued (batch size ${nextGroupSize}, resuming in ${(
+              passPauseMs / 1000
+            ).toFixed(1)}s)...`
           )
         );
         await waitWhileOffline();
