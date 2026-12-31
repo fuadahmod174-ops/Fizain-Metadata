@@ -911,9 +911,13 @@ function precomputeCsvRows(
         item.originalFilename || `asset_${rows.length + 1}`,
         targetFormat
       );
+    const embeddedCandidate =
+      !useOriginalFilenames && scrubAiFilenames
+        ? resolveEmbeddedMediaFilename(safeRawFname, item.originalFilename, targetFormat)
+        : safeRawFname;
     const fname = useOriginalFilenames
       ? originalFname || makeUniqueFilename(safeRawFname, seenFilenames)
-      : makeUniqueFilename(safeRawFname, seenFilenames);
+      : makeUniqueFilename(embeddedCandidate, seenFilenames);
 
     const descFull = humanizeCopy(item.description || titleFull) || titleFull;
     const rawCategory = cleanSingleLine(item.category) || 'Backgrounds';

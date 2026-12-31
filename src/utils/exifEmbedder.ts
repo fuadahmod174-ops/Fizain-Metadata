@@ -1233,83 +1233,48 @@ async function embedMetadataInMp4Mov(file: File, meta: EmbedMetadataInput): Prom
 }
 
 // ============================================================================
-// Raster Format Converter (when user exports e.g. PNG -> JPG or JPG -> PNG/WebP)
+// Lossless Container Detection (zero canvas re-encoding, zero quality loss)
 // ============================================================================
-async function transcodeRasterImageIfNeeded(
-  file: File,
-  desiredExt: string
-): Promise<{ bytes: Uint8Array; ext: string }> {
-  const sourceExt = (file.name.split('.').pop() || '').toLowerCase();
-  const normalizedTarget = desiredExt === 'jpeg' ? 'jpg' : desiredExt;
-  const normalizedSource = sourceExt === 'jpeg' ? 'jpg' : sourceExt;
+type NativeImageContainer = 'jpg' | 'png' | 'webp' | 'svg' | 'other';
 
-  const canDirectEmbedSameExt =
-    normalizedTarget === normalizedSource ||
-    !['jpg', 'png', 'webp'].includes(normalizedTarget);
-
-  if (canDirectEmbedSameExt) {
-    return {
-      bytes: new Uint8Array(await file.arrayBuffer()),
-      ext: normalizedSource || 'jpg',
-    };
+function detectNativeImageContainer(bytes: Uint8Array, filename: string): NativeImageContainer {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'jpg';
   }
-
-  const targetMime =
-    normalizedTarget === 'png'
-      ? 'image/png'
-      : normalizedTarget === 'webp'
-        ? 'image/webp'
-        : 'image/jpeg';
-
-  let bitmap: ImageBitmap | null = null;
-  try {
-    try {
-      bitmap = await createImageBitmap(file, {
-        colorSpaceConversion: 'none',
-        resizeQuality: 'high',
-      });
-    } catch {
-      bitmap = await createImageBitmap(file);
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, bitmap.width);
-    canvas.height = Math.max(1, bitmap.height);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas unavailable');
-
-    if (normalizedTarget === 'jpg') {
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-    }
-    ctx.drawImage(bitmap, 0, 0);
-
-    const convertedBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, targetMime, 0.98)
-    );
-    canvas.width = 0;
-    canvas.height = 0;
-
-    if (convertedBlob) {
-      return {
-        bytes: new Uint8Array(await convertedBlob.arrayBuffer()),
-        ext: normalizedTarget,
-      };
-    }
-  } catch {
-    // Fallback cleanly to original bytes if browser cannot decode (e.g. CMYK/PSD/TIFF)
-  } finally {
-    bitmap?.close();
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'png';
   }
-
-  return {
-    bytes: new Uint8Array(await file.arrayBuffer()),
-    ext: normalizedSource || 'jpg',
-  };
+  if (
+    bytes.length >= 12 &&
+    bytesMatchAscii(bytes, 0, 'RIFF') &&
+    bytesMatchAscii(bytes, 8, 'WEBP')
+  ) {
+    return 'webp';
+  }
+  const ext = (filename.split('.').pop() || '').toLowerCase();
+  if (ext === 'svg') {
+    return 'svg';
+  }
+  if (ext === 'jpg' || ext === 'jpeg') return 'jpg';
+  if (ext === 'png') return 'png';
+  if (ext === 'webp') return 'webp';
+  return 'other';
 }
 
 /**
- * Resolves the exact media filename inside the exported folder so it matches the CSV row
- * while guaranteeing a valid raster/video extension if the browser cannot encode vector/archive targets (e.g. eps/ai/psd/zip).
+ * Resolves the exact media filename inside the exported folder while keeping the file's
+ * native container extension so binary metadata splicing stays 100% lossless (no re-encoding
+ * and no mismatched/corrupted extensions).
  */
 export function resolveEmbeddedMediaFilename(
   csvFilename: string,
@@ -1324,30 +1289,27 @@ export function resolveEmbeddedMediaFilename(
   const csvDot = csvFilename.lastIndexOf('.');
   const csvBase = csvDot > 0 ? csvFilename.slice(0, csvDot) : csvFilename;
   const requestedExt = targetFormat.toLowerCase();
+  const normalizedOrig = origExt === 'jpeg' ? 'jpg' : origExt;
+  const normalizedReq = requestedExt === 'jpeg' ? 'jpg' : requestedExt;
 
-  // Raster formats browsers can encode directly or pass through natively
-  const browserImageOutputs = new Set(['jpg', 'jpeg', 'png', 'webp']);
-  if (browserImageOutputs.has(requestedExt)) {
+  // Keep the requested spelling when it represents the exact same native format (e.g. .jpg/.jpeg)
+  if (normalizedReq === normalizedOrig) {
     return `${csvBase}.${requestedExt}`;
   }
 
-  // Keep native extension for video containers or non-raster formats (e.g. eps/ai/psd/tiff/zip) so file never corrupts
-  if (requestedExt === origExt) {
-    return `${csvBase}.${requestedExt}`;
-  }
-
+  // Otherwise keep the original native extension so we never re-encode or corrupt container bytes
   return origExt ? `${csvBase}.${origExt}` : csvFilename;
 }
 
 /**
  * Embeds 5-star rating, Title, Tags/Keywords, and Comments/Description directly into an image or video File.
- * Uses pure binary splicing (zero pixel re-encoding on native formats, zero mdat copying on 4K MP4/MOV).
+ * Uses pure binary splicing exclusively — zero pixel re-encoding on images and zero video stream re-encoding on MP4/MOV.
  */
 export async function embedMetadataIntoMediaFile(
   file: File,
   meta: EmbedMetadataInput,
   mediaMode: 'image' | 'video',
-  targetFormat: TargetFormat = 'original'
+  _targetFormat: TargetFormat = 'original'
 ): Promise<Blob> {
   const safeMeta: EmbedMetadataInput = {
     ...meta,
@@ -1366,27 +1328,23 @@ export async function embedMetadataIntoMediaFile(
     return file;
   }
 
-  const desiredExt =
-    targetFormat === 'original'
-      ? (file.name.split('.').pop() || 'jpg').toLowerCase()
-      : targetFormat.toLowerCase();
+  const rawBytes = new Uint8Array(await file.arrayBuffer());
+  const container = detectNativeImageContainer(rawBytes, file.name);
 
-  const { bytes, ext } = await transcodeRasterImageIfNeeded(file, desiredExt);
-
-  if (ext === 'jpg' || ext === 'jpeg') {
-    const out = embedMetadataInJpeg(bytes, safeMeta);
+  if (container === 'jpg') {
+    const out = embedMetadataInJpeg(rawBytes, safeMeta);
     return new Blob([toBlobPart(out)], { type: 'image/jpeg' });
   }
-  if (ext === 'png') {
-    const out = embedMetadataInPng(bytes, safeMeta);
+  if (container === 'png') {
+    const out = embedMetadataInPng(rawBytes, safeMeta);
     return new Blob([toBlobPart(out)], { type: 'image/png' });
   }
-  if (ext === 'webp') {
-    const out = embedMetadataInWebp(bytes, safeMeta);
+  if (container === 'webp') {
+    const out = embedMetadataInWebp(rawBytes, safeMeta);
     return new Blob([toBlobPart(out)], { type: 'image/webp' });
   }
-  if (ext === 'svg') {
-    const out = embedMetadataInSvg(bytes, safeMeta);
+  if (container === 'svg') {
+    const out = embedMetadataInSvg(rawBytes, safeMeta);
     return new Blob([toBlobPart(out)], { type: 'image/svg+xml' });
   }
 
