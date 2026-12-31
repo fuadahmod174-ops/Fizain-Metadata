@@ -1380,54 +1380,19 @@ interface MediaExportTask {
   mediaFilename: string;
 }
 
-const FORMAT_NAME_TOKENS = new Set([
-  'jpeg',
-  'jpg',
-  'png',
-  'webp',
-  'gif',
-  'bmp',
-  'eps',
-  'ai',
-  'svg',
-  'pdf',
-  'psd',
-  'psb',
-  'tif',
-  'tiff',
-  'zip',
-  'mp4',
-  'mov',
-  'webm',
-  'm4v',
-  'avi',
-  'mkv',
-  'original',
-]);
-
 function buildCleanCsvFilename(
-  safeBase: string,
-  suffix: string,
+  platformFolder: string,
   fmt: TargetFormat,
   mediaMode: 'image' | 'video',
-  isOriginalNames = false
+  includeFormatToken: boolean
 ): string {
-  const formatToken =
-    fmt === 'original' ? (mediaMode === 'image' ? 'jpeg' : 'original') : fmt.toLowerCase();
-
-  // Strip redundant format tokens from folder prefix so names never duplicate (e.g. jpeg_adobe_stock_jpeg.csv)
-  const rawBaseParts = safeBase
-    .toLowerCase()
-    .split(/[_-]+/)
-    .filter(Boolean);
-  const filteredBaseParts = rawBaseParts.filter(
-    (part) => part !== formatToken && !FORMAT_NAME_TOKENS.has(part)
-  );
-  const basePrefix = filteredBaseParts.length > 0 ? filteredBaseParts.join('_') : '';
-
-  const parts = [basePrefix, suffix.toLowerCase(), formatToken];
-  if (isOriginalNames) parts.push('original_names');
-  return `${parts.filter(Boolean).join('_')}.csv`;
+  const cleanPlatform = platformFolder.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim();
+  const shortFmt =
+    fmt === 'original' ? (mediaMode === 'image' ? 'jpg' : 'original') : fmt.toLowerCase();
+  if (includeFormatToken || fmt !== 'original') {
+    return `${cleanPlatform} ${shortFmt}.csv`;
+  }
+  return `${cleanPlatform}.csv`;
 }
 
 const PLATFORM_FOLDER_NAMES: Record<StockPlatformId, string> = {
@@ -1462,7 +1427,6 @@ function buildUniqueMediaTasks(
   hasAnyStoredMedia: boolean,
   platformIds: StockPlatformId[],
   platformCatalog: StockPlatformInfo[],
-  safeBase: string,
   useOriginalFilenames: boolean,
   includeOriginalFilenameCsvs: boolean,
   includeCsv = true
@@ -1477,6 +1441,8 @@ function buildUniqueMediaTasks(
   const writtenCsvKeys = new Set<string>();
   const uniquePlatformIds = Array.from(new Set(platformIds));
 
+  const includeFormatToken = uniqueFormats.length > 1;
+
   for (const fmt of uniqueFormats) {
     const precomputed = precomputeCsvRows(
       items,
@@ -1489,12 +1455,11 @@ function buildUniqueMediaTasks(
     if (includeCsv) {
       for (const pid of uniquePlatformIds) {
         const info = platformCatalog.find((p) => p.id === pid);
-        const suffix = info?.fileSuffix ?? pid;
         const platformFolder = getPlatformFolderName(pid, info);
         const embeddedSubfolder = hasAnyStoredMedia
           ? `Embedded Csv & Media/${platformFolder}`
           : platformFolder;
-        const filename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, false);
+        const filename = buildCleanCsvFilename(platformFolder, fmt, mediaMode, includeFormatToken);
         const csvKey = `${embeddedSubfolder.toLowerCase()}::${filename.toLowerCase()}`;
         if (!writtenCsvKeys.has(csvKey)) {
           writtenCsvKeys.add(csvKey);
@@ -1511,7 +1476,12 @@ function buildUniqueMediaTasks(
         // platform folders together inside "Original Csv/" at the ZIP root.
         if (includeOriginalFilenameCsvs && hasAnyStoredMedia) {
           const origSubfolder = `Original Csv/${platformFolder}`;
-          const origFilename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, true);
+          const origFilename = buildCleanCsvFilename(
+            platformFolder,
+            fmt,
+            mediaMode,
+            includeFormatToken
+          );
           const origKey = `${origSubfolder.toLowerCase()}::${origFilename.toLowerCase()}`;
           if (!writtenCsvKeys.has(origKey)) {
             writtenCsvKeys.add(origKey);
@@ -1591,13 +1561,15 @@ async function prepareEmbeddedBlobSafe(
 }
 
 function buildSafeBaseName(folderName: string, mediaMode: 'image' | 'video'): string {
-  return (
-    (folderName || (mediaMode === 'video' ? 'video_stock_batch' : 'stock_batch'))
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '_')
-      .replace(/^_+|_+$/g, '')
-      .slice(0, 40) || (mediaMode === 'video' ? 'video_stock_batch' : 'stock_batch')
-  );
+  const fallback = mediaMode === 'video' ? 'Video Batch' : 'Stock Batch';
+  const cleaned = (folderName || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+    .slice(0, 80)
+    .trim();
+  const base = cleaned || fallback;
+  return /(?:^|[\s_-])csv$/i.test(base) ? base : `${base} Csv`;
 }
 
 export async function downloadSelectedPlatformCsvs(
@@ -1641,8 +1613,8 @@ export async function downloadSelectedPlatformCsvs(
     const fmt = uniqueFormats[0];
     const pid = platformIds[0];
     const info = platformCatalog.find((p) => p.id === pid);
-    const suffix = info?.fileSuffix ?? pid;
-    const filename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, false);
+    const platformFolder = getPlatformFolderName(pid, info);
+    const filename = buildCleanCsvFilename(`${safeBase} - ${platformFolder}`, fmt, mediaMode, false);
     const precomputed = precomputeCsvRows(items, fmt, mediaMode, false, useOriginalFilenames);
     const content = buildPlatformCsvFromPrecomputed(
       pid,
@@ -1671,7 +1643,6 @@ export async function downloadSelectedPlatformCsvs(
     hasAnyStoredMedia,
     platformIds,
     platformCatalog,
-    safeBase,
     useOriginalFilenames,
     includeOriginalFilenameCsvs,
     wantsCsv
@@ -1735,7 +1706,7 @@ export async function downloadSelectedPlatformCsvs(
     }
   }
 
-  const zipFilename = hasAnyStoredMedia ? `${safeBase}.zip` : `${safeBase}_csv.zip`;
+  const zipFilename = `${safeBase}.zip`;
   options?.onProgress?.(mediaTasks.length, mediaTasks.length, `Building ${zipFilename}...`);
   const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
   triggerBlobDownload(zipFilename, zipBlob);
