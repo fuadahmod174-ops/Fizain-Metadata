@@ -466,7 +466,7 @@ async function encodeNormalizedJpegFast(
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, canvasW, canvasH);
         ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'low';
+        ctx.imageSmoothingQuality = 'medium';
         ctx.drawImage(source, offsetX, offsetY, drawW, drawH);
         const blob = await offscreen.convertToBlob({ type: 'image/jpeg', quality });
         const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -488,7 +488,7 @@ async function encodeNormalizedJpegFast(
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, canvasW, canvasH);
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'low';
+    ctx.imageSmoothingQuality = 'medium';
     ctx.drawImage(source, offsetX, offsetY, drawW, drawH);
 
     const dataUrl = canvas.toDataURL('image/jpeg', quality);
@@ -611,31 +611,31 @@ async function decodeFileToPreviewUncached(file: File): Promise<EncodedPreviewRe
       // Hardware/native downscaled decode skips allocating huge multi-MB full-res bitmaps in RAM!
       const rawBitmapPromise = STANDARD_RASTER_EXTS.has(ext)
         ? createImageBitmap(file, {
-            resizeWidth: 288,
-            resizeQuality: 'low',
+            resizeWidth: 512,
+            resizeQuality: 'medium',
           }).catch(() => createImageBitmap(file))
         : createImageBitmap(file);
       bitmap = await withDecodeTimeout(rawBitmapPromise, 4500, `Timed out decoding ${file.name}`);
       source = bitmap;
-      srcW = bitmap.width || 288;
-      srcH = bitmap.height || 288;
+      srcW = bitmap.width || 512;
+      srcH = bitmap.height || 512;
     } catch {
       imgEl = await loadImageElement(file, file.name);
       source = imgEl;
-      srcW = imgEl.naturalWidth || imgEl.width || 288;
-      srcH = imgEl.naturalHeight || imgEl.height || 288;
+      srcW = imgEl.naturalWidth || imgEl.width || 512;
+      srcH = imgEl.naturalHeight || imgEl.height || 512;
     }
 
     const hasTransparency = ALPHA_CAPABLE_IMAGE_EXTS.has(ext)
       ? detectCanvasSourceTransparency(source, srcW, srcH)
       : false;
 
-    const base64 = await encodeNormalizedJpegFast(source, srcW, srcH, 288, 0.48);
+    const base64 = await encodeNormalizedJpegFast(source, srcW, srcH, 512, 0.72);
     if (base64.length > 0 && base64.length <= MAX_BASE64_CHARS) {
       return { base64, mimeType: 'image/jpeg', previewSource: 'native', hasTransparency };
     }
 
-    const compactBase64 = await encodeNormalizedJpegFast(source, srcW, srcH, 256, 0.4);
+    const compactBase64 = await encodeNormalizedJpegFast(source, srcW, srcH, 448, 0.62);
     if (compactBase64.length > 0) {
       return { base64: compactBase64, mimeType: 'image/jpeg', previewSource: 'native', hasTransparency };
     }

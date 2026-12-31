@@ -148,7 +148,7 @@ function waitForVideoFrameReady(video: HTMLVideoElement, filename: string): Prom
       } else {
         finish(new Error(`Timed out decoding ${filename} in browser.`));
       }
-    }, 5500);
+    }, 8500);
 
     video.addEventListener('loadeddata', onReady);
     video.addEventListener('canplay', onReady);
@@ -170,7 +170,7 @@ function seekVideoTo(video: HTMLVideoElement, targetSec: number): Promise<boolea
 
     const onSeeked = () => finish(true);
     const onError = () => finish(false);
-    const timer = window.setTimeout(() => finish(false), 1400);
+    const timer = window.setTimeout(() => finish(false), 2200);
 
     video.addEventListener('seeked', onSeeked);
     video.addEventListener('error', onError);
@@ -183,9 +183,9 @@ function seekVideoTo(video: HTMLVideoElement, targetSec: number): Promise<boolea
 }
 
 /**
- * Decodes up to 3 sequential keyframes (start, middle, end) from any browser-playable video
- * into a single compact horizontal storyboard JPEG (~40-90 KB) so ALL vision models
- * (Gemini, Groq, OpenRouter, Mistral, NVIDIA, Hugging Face) see motion progression at image speed.
+ * Decodes up to 4 chronological keyframes (start, early-mid, late-mid, end) into a crisp
+ * 2x2 storyboard grid JPEG so vision models accurately see exact subjects, text, shapes,
+ * and motion transformations across the full clip (e.g. a shockwave forming a love/heart shape).
  */
 export async function extractVideoStoryboardForAI(file: File): Promise<VideoStoryboardPayload> {
   await acquireDecoderSlot();
@@ -208,10 +208,10 @@ export async function extractVideoStoryboardForAI(file: File): Promise<VideoStor
     const duration =
       Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
 
-    // Fit each frame panel inside 300x210 while keeping exact video aspect ratio
-    const scale = Math.min(300 / srcW, 210 / srcH, 1);
-    const tileW = Math.max(64, Math.round(srcW * scale));
-    const tileH = Math.max(64, Math.round(srcH * scale));
+    // Fit each frame panel inside 448x280 while keeping exact video aspect ratio for clear shape/text recognition
+    const scale = Math.min(448 / srcW, 280 / srcH, 1);
+    const tileW = Math.max(96, Math.round(srcW * scale));
+    const tileH = Math.max(96, Math.round(srcH * scale));
 
     const captureCurrentFrame = () => {
       const c = document.createElement('canvas');
@@ -222,16 +222,18 @@ export async function extractVideoStoryboardForAI(file: File): Promise<VideoStor
         cctx.fillStyle = '#09090b';
         cctx.fillRect(0, 0, tileW, tileH);
         cctx.imageSmoothingEnabled = true;
-        cctx.imageSmoothingQuality = 'medium';
+        cctx.imageSmoothingQuality = 'high';
         cctx.drawImage(video, 0, 0, tileW, tileH);
         frameCanvases.push(c);
       }
     };
 
-    if (duration > 1.2) {
+    if (duration > 1.5) {
       const targets = [
-        duration * 0.2,
-        Math.min(duration - 0.15, duration * 0.78),
+        Math.max(0.05, duration * 0.12),
+        duration * 0.38,
+        duration * 0.65,
+        Math.min(duration - 0.12, duration * 0.88),
       ];
       for (const ts of targets) {
         const ok = await seekVideoTo(video, ts);
@@ -242,9 +244,24 @@ export async function extractVideoStoryboardForAI(file: File): Promise<VideoStor
       if (frameCanvases.length === 0) {
         captureCurrentFrame();
       }
-    } else if (duration > 0.35) {
+    } else if (duration > 0.6) {
+      const targets = [
+        Math.max(0.04, duration * 0.15),
+        duration * 0.5,
+        Math.min(duration - 0.08, duration * 0.85),
+      ];
+      for (const ts of targets) {
+        const ok = await seekVideoTo(video, ts);
+        if (ok) {
+          captureCurrentFrame();
+        }
+      }
+      if (frameCanvases.length === 0) {
+        captureCurrentFrame();
+      }
+    } else if (duration > 0.25) {
       captureCurrentFrame();
-      const ok = await seekVideoTo(video, Math.min(duration - 0.05, duration * 0.72));
+      const ok = await seekVideoTo(video, Math.min(duration - 0.05, duration * 0.78));
       if (ok) {
         captureCurrentFrame();
       }
@@ -256,14 +273,20 @@ export async function extractVideoStoryboardForAI(file: File): Promise<VideoStor
       throw new Error(`No video frames captured for ${file.name}`);
     }
 
-    const gap = frameCanvases.length > 1 ? 4 : 0;
-    const totalW = frameCanvases.length * tileW + gap * (frameCanvases.length - 1);
-    const totalH = tileH;
+    const frameCount = frameCanvases.length;
+    const cols = frameCount >= 4 ? 2 : frameCount;
+    const rows = Math.ceil(frameCount / cols);
+    const gap = frameCount > 1 ? 6 : 0;
+    const totalW = cols * tileW + gap * (cols - 1);
+    const totalH = rows * tileH + gap * (rows - 1);
 
     const MAX_BASE64_CHARS = 1_600_000;
-    const encodeStrip = (quality: number, scaleDown = 1): string => {
-      const outW = Math.max(64, Math.round(totalW * scaleDown));
-      const outH = Math.max(64, Math.round(totalH * scaleDown));
+    const encodeGrid = (quality: number, scaleDown = 1): string => {
+      const scaledTileW = Math.max(64, Math.round(tileW * scaleDown));
+      const scaledTileH = Math.max(64, Math.round(tileH * scaleDown));
+      const scaledGap = Math.round(gap * scaleDown);
+      const outW = cols * scaledTileW + scaledGap * (cols - 1);
+      const outH = rows * scaledTileH + scaledGap * (rows - 1);
       const out = document.createElement('canvas');
       out.width = outW;
       out.height = outH;
@@ -273,11 +296,17 @@ export async function extractVideoStoryboardForAI(file: File): Promise<VideoStor
         ctx.fillStyle = '#09090b';
         ctx.fillRect(0, 0, outW, outH);
         ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'medium';
-        const scaledTileW = Math.round(tileW * scaleDown);
-        const scaledGap = Math.round(gap * scaleDown);
+        ctx.imageSmoothingQuality = 'high';
         frameCanvases.forEach((fc, idx) => {
-          ctx.drawImage(fc, idx * (scaledTileW + scaledGap), 0, scaledTileW, outH);
+          const col = idx % cols;
+          const row = Math.floor(idx / cols);
+          ctx.drawImage(
+            fc,
+            col * (scaledTileW + scaledGap),
+            row * (scaledTileH + scaledGap),
+            scaledTileW,
+            scaledTileH
+          );
         });
         const dataUrl = out.toDataURL('image/jpeg', quality);
         return dataUrl.split(',')[1] || '';
@@ -287,9 +316,9 @@ export async function extractVideoStoryboardForAI(file: File): Promise<VideoStor
       }
     };
 
-    let base64 = encodeStrip(0.74, 1);
+    let base64 = encodeGrid(0.78, 1);
     if (!base64 || base64.length > MAX_BASE64_CHARS) {
-      base64 = encodeStrip(0.56, 0.75);
+      base64 = encodeGrid(0.62, 0.78);
     }
     if (!base64) {
       throw new Error(`Failed to encode storyboard for ${file.name}`);

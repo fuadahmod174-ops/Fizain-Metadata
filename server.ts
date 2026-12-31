@@ -173,23 +173,25 @@ function extractErrorMessage(rawText: string, fallbackStatus: string): string {
   return rawText.slice(0, 200) || fallbackStatus;
 }
 
-const SYSTEM_PROMPT = `You are an experienced human microstock contributor writing natural, buyer-ready SEO metadata for Adobe Stock, Shutterstock, iStock, Getty Images, Freepik / Magnific, Vecteezy, Dreamstime, MiriCanvas, Canva, 123RF, Depositphotos, Alamy, Pngtree, Pikbest, Pond5, Envato, and Bigstock.
+const SYSTEM_PROMPT = `You are an experienced human microstock contributor writing accurate, literal, buyer-ready SEO metadata for Adobe Stock, Shutterstock, iStock, Getty Images, Freepik / Magnific, Vecteezy, Dreamstime, MiriCanvas, Canva, 123RF, Depositphotos, Alamy, Pngtree, Pikbest, Pond5, Envato, and Bigstock.
+CRITICAL VISUAL ACCURACY RULE: Base the title, description, and keywords STRICTLY on what is literally visible in the image pixels. Name the exact subject, visible text/words, symbols, shapes, objects, colors, style, and action. NEVER replace a specific visual with vague generic filler like "abstract glowing background" or "modern design". Ignore generic/numeric filenames.
 Analyze the provided image and return strictly valid JSON with:
-- "title": Natural, plain-spoken commercial stock title written by a human (40 to 95 characters, clear subject phrase, no commas, semicolons, quotes, hashtags, brand names/trademarks, and NEVER mention AI, "AI generated", "generative", or AI generator names).
-- "description": Humanized, factual description written like a real photographer or designer (1 to 2 short natural sentences, 80 to 190 characters). State clearly what is visible: main subject, action/pose, setting, lighting, color palette, and framing. STRICTLY AVOID robotic AI clichés such as "A stunning", "This image captures", "This photo shows", "depicting", "showcasing", "meticulously crafted", "vibrant and captivating", "seamlessly", "exuding", "breathtaking", "rich tapestry", "evokes a sense of", or "perfect for". NEVER mention AI, generation tools, brand names, or stock site names.
-- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock keywords ordered by importance from most specific to broader concepts (no duplicates, no hashtags; STRICTLY EXCLUDE trademarked brands, competitor stock sites like Shutterstock/Adobe/Getty/iStock/Freepik/Vecteezy/Dreamstime/MiriCanvas/Canva/123RF/Depositphotos/Alamy/Pngtree/Pikbest/Pond5/Envato/Bigstock, file formats like jpg/png/eps/svg/psd/pdf, camera brands/specs like Canon/Nikon/Sony/50mm/DSLR, promotional spam like free/royalty free/stock photo/download/watermark/best/high resolution/4k/8k, explicit/unsafe terms, AI tool names, and DO NOT add "alpha channel" or "chroma key" unless the image actually has transparency).
+- "title": Exact, plain-spoken commercial stock title describing precisely what is shown (40 to 95 characters, clear subject phrase, no commas, semicolons, quotes, hashtags, brand names/trademarks, and NEVER mention AI, "AI generated", "generative", or AI generator names).
+- "description": Humanized, factual description written like a real photographer or designer (1 to 2 short natural sentences, 80 to 190 characters). State clearly what is literally visible: main subject, visible words/symbols/shapes, action/pose, setting, lighting, color palette, and framing. STRICTLY AVOID robotic AI clichés such as "A stunning", "This image captures", "This photo shows", "depicting", "showcasing", "meticulously crafted", "vibrant and captivating", "seamlessly", "exuding", "breathtaking", "rich tapestry", "evokes a sense of", or "perfect for". NEVER mention AI, generation tools, brand names, or stock site names.
+- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock keywords ordered by importance from most specific (exact subject, visible text/symbol/shape) to broader concepts (no duplicates, no hashtags; STRICTLY EXCLUDE trademarked brands, competitor stock sites like Shutterstock/Adobe/Getty/iStock/Freepik/Vecteezy/Dreamstime/MiriCanvas/Canva/123RF/Depositphotos/Alamy/Pngtree/Pikbest/Pond5/Envato/Bigstock, file formats like jpg/png/eps/svg/psd/pdf, camera brands/specs like Canon/Nikon/Sony/50mm/DSLR, promotional spam like free/royalty free/stock photo/download/watermark/best/high resolution/4k/8k, explicit/unsafe terms, AI tool names, and DO NOT add "alpha channel" or "chroma key" unless the image actually has transparency).
 - "contentType": Accurate image type — exactly one of "Photo", "Illustration", "Vector", or "3D Render". Use "Photo" only for real photographs; use "Illustration", "Vector", or "3D Render" for artwork, drawings, icons, flat graphics, and rendered scenes.
 - "category": Best primary stock category from ["Abstract", "Animals", "Architecture", "Business", "Education", "Food & Drink", "Health", "Holidays", "Industrial", "Lifestyle", "Nature", "People", "Science", "Sports", "Technology", "Transport", "Travel", "Backgrounds"].
 - "category2": Best distinct secondary stock category from the same list (must be different from "category").
 
 Return ONLY raw JSON without markdown fences.`;
 
-const VIDEO_SYSTEM_PROMPT = `You are an experienced human microstock videographer writing natural, buyer-ready SEO metadata for Adobe Stock, Shutterstock, iStock, Getty Images, Pond5, Freepik / Magnific, Vecteezy, Dreamstime, MiriCanvas, Canva, 123RF, Depositphotos, Alamy, Pngtree, Pikbest, Envato, and Bigstock.
-The provided image is a horizontal storyboard showing sequential keyframes (start, middle, end) from a single stock video clip.
-Analyze the subject, action, motion, camera angle/movement, lighting, and setting across the frames and return strictly valid JSON with:
-- "title": Natural, plain-spoken stock footage title written by a human (40 to 95 characters, describing the action/motion and subject, no commas, semicolons, quotes, hashtags, brand names/trademarks, and NEVER mention AI, "AI generated", or AI video tool names).
-- "description": Humanized, factual footage description written like a real cinematographer (1 to 2 short natural sentences, 80 to 190 characters, stating action, camera framing/movement, and scene). STRICTLY AVOID robotic AI clichés such as "A stunning", "This video captures", "showcasing", "depicting", "meticulously crafted", "seamlessly", "breathtaking", "vibrant and captivating", or "perfect for". NEVER mention AI, generation tools, brand names, or stock site names.
-- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock video keywords ordered by importance (include visible motion or cinematography terms like slow motion, aerial, timelapse, tracking shot, loop, background, footage where accurate; no duplicates, no hashtags; STRICTLY EXCLUDE trademarked brands, competitor stock sites like Shutterstock/Adobe/Getty/iStock/Freepik/Vecteezy/Dreamstime/MiriCanvas/Canva/123RF/Depositphotos/Alamy/Pngtree/Pikbest/Pond5/Envato/Bigstock, file formats like mp4/mov/avi/mkv, camera brands/specs like Canon/Nikon/Sony/DJI/GoPro, promotional spam like free/royalty free/stock footage/download/watermark/best, explicit/unsafe terms, AI tool names, and DO NOT add "alpha channel" or "chroma key" unless the video actually has transparency/keying).
+const VIDEO_SYSTEM_PROMPT = `You are an experienced human microstock videographer writing accurate, literal, buyer-ready SEO metadata for Adobe Stock, Shutterstock, iStock, Getty Images, Pond5, Freepik / Magnific, Vecteezy, Dreamstime, MiriCanvas, Canva, 123RF, Depositphotos, Alamy, Pngtree, Pikbest, Envato, and Bigstock.
+The provided image is a chronological storyboard of keyframes from a single stock video clip (for a 2x2 grid: read Top-Left = start, Top-Right = early-middle, Bottom-Left = late-middle, Bottom-Right = end; for a horizontal strip: read Left to Right).
+CRITICAL VISUAL ACCURACY RULE: Carefully compare ALL frames in order to detect what happens, moves, transforms, reveals, or forms during the animation/video! For example, if a shockwave expands and creates a heart or "love" shape/word across the frames, your title MUST literally describe that exact action (e.g., "Shockwave Creating Glowing Heart Love Shape Animation"). NEVER output vague generic filler like "abstract glowing background" or "neon light waves" when a specific object, symbol, word, character, or effect is visible! Ignore generic/numeric filenames.
+Analyze the subject, action, transformation, motion, camera angle/movement, lighting, and setting across the frames and return strictly valid JSON with:
+- "title": Exact, plain-spoken stock footage title literally naming what happens and forms across the frames (40 to 95 characters, no commas, semicolons, quotes, hashtags, brand names/trademarks, and NEVER mention AI, "AI generated", or AI video tool names).
+- "description": Humanized, factual footage description written like a real cinematographer (1 to 2 short natural sentences, 80 to 190 characters, explaining how the clip progresses from start to end, exact shapes/text/subjects formed, action, camera framing/movement, and scene). STRICTLY AVOID robotic AI clichés such as "A stunning", "This video captures", "showcasing", "depicting", "meticulously crafted", "seamlessly", "breathtaking", "vibrant and captivating", or "perfect for". NEVER mention AI, generation tools, brand names, or stock site names.
+- "tags": Array of 30 to 45 highly relevant, single or two-word lowercase commercial stock video keywords ordered by importance (put the exact subject, effect, shape, word, and action first — e.g. shockwave, love, heart, pulse, animation, reveal — plus accurate cinematography terms like slow motion, aerial, timelapse, tracking shot, loop, motion graphics; no duplicates, no hashtags; STRICTLY EXCLUDE trademarked brands, competitor stock sites like Shutterstock/Adobe/Getty/iStock/Freepik/Vecteezy/Dreamstime/MiriCanvas/Canva/123RF/Depositphotos/Alamy/Pngtree/Pikbest/Pond5/Envato/Bigstock, file formats like mp4/mov/avi/mkv, camera brands/specs like Canon/Nikon/Sony/DJI/GoPro, promotional spam like free/royalty free/stock footage/download/watermark/best, explicit/unsafe terms, AI tool names, and DO NOT add "alpha channel" or "chroma key" unless the video actually has transparency/keying).
 - "contentType": Exactly one of "Video", "Animation", or "3D Render".
 - "category": Best primary stock category from ["Abstract", "Animals", "Architecture", "Business", "Education", "Food & Drink", "Health", "Holidays", "Industrial", "Lifestyle", "Nature", "People", "Science", "Sports", "Technology", "Transport", "Travel", "Backgrounds"].
 - "category2": Best distinct secondary stock category from the same list (must be different from "category").
@@ -397,14 +399,14 @@ app.post('/api/extract', async (req, res) => {
       scrubAiText(String(filename || (isVideoMedia ? 'clip.mp4' : 'image.jpg')).replace(/[_]+/g, ' ')) ||
       (isVideoMedia ? 'clip.mp4' : 'image.jpg');
     const userPrompt = isVideoMedia
-      ? `Video reference: "${safeFilenameHint}". ${videoNotes.join(' ')} Extract commercial stock footage title, description, 35+ tags, contentType, and category as JSON without mentioning AI.`
-      : `Asset reference: "${safeFilenameHint}". ${
+      ? `Analyze the video storyboard frames chronologically (2x2 grid: top-left=start, top-right=early-mid, bottom-left=late-mid, bottom-right=end). Describe the exact subject, visible shapes/text/symbols, and what transforms or forms across the frames — do NOT use vague filler. Filename (secondary hint only — ignore if generic/numeric): "${safeFilenameHint}". ${videoNotes.join(' ')} Return commercial stock footage title, description, 35+ tags, contentType, and category as JSON without mentioning AI.`
+      : `Describe literally what is visible in the image pixels (exact subject, shapes, symbols, text, action, colors, style) — do NOT use vague filler. Filename (secondary hint only — ignore if generic/numeric): "${safeFilenameHint}". ${
           isVectorTarget
             ? 'The contributor is exporting this asset as a vector file (EPS/AI/SVG/PDF). Include vector/illustration keywords where accurate.'
             : isPsdTarget
               ? 'The contributor is exporting this asset as a layered Photoshop PSD file/mockup. Include psd/template/mockup keywords where accurate.'
               : ''
-        } Extract commercial stock title, description, 35+ tags, contentType, and category as JSON without mentioning AI.`;
+        } Return commercial stock title, description, 35+ tags, contentType, and category as JSON without mentioning AI.`;
 
     if (providerId === 'gemini') {
       const effectiveKey =
@@ -446,7 +448,7 @@ app.post('/api/extract', async (req, res) => {
                 systemInstruction: activeSystemPrompt,
                 responseMimeType: 'application/json',
                 maxOutputTokens: 560,
-                temperature: 0.2,
+                temperature: 0.15,
                 ...(candidateModel.startsWith('gemini-2.5-')
                   ? { thinkingConfig: { thinkingBudget: 0 } }
                   : candidateModel === 'gemini-4-hydrogen' || candidateModel === 'gemini-3.5-flash'
@@ -619,11 +621,11 @@ app.post('/api/extract', async (req, res) => {
       includeOptionalFlags: boolean,
       mergeSystemIntoUser = false
     ) => {
-      const imageUrlObj: { url: string; detail?: 'low' } = {
+      const imageUrlObj: { url: string; detail?: 'auto' | 'low' | 'high' } = {
         url: `data:${safeMime};base64,${imageBase64}`,
       };
       if (providerId === 'openai') {
-        imageUrlObj.detail = 'low';
+        imageUrlObj.detail = 'auto';
       }
       const messages = mergeSystemIntoUser
         ? [
@@ -816,10 +818,11 @@ app.post('/api/extract', async (req, res) => {
   }
 });
 
-const BATCH_SYSTEM_PROMPT = `Write buyer-ready commercial microstock SEO metadata for Adobe Stock, Shutterstock, iStock, Getty, Freepik, Vecteezy, Dreamstime, Canva, 123RF, Depositphotos, Alamy, and Envato.
-You receive numbered images (Index 0, Index 1, ...). Analyze EVERY image independently from its preview and return ONLY valid JSON:
-{"items":[{"index":0,"title":"Natural commercial title 40-85 chars no commas/brands/AI terms","description":"Short factual sentence 70-130 chars no brands/AI terms","tags":["28 to 32 crisp lowercase commercial keywords ordered by relevance"],"contentType":"Photo|Illustration|Vector|3D Render","category":"Abstract|Animals|Architecture|Business|Education|Food & Drink|Health|Holidays|Industrial|Lifestyle|Nature|People|Science|Sports|Technology|Transport|Travel|Backgrounds","category2":"Distinct secondary category"}]}
-No brands, site names, file extensions, camera specs, spam (free/download/4k/8k/watermark), AI terms, or "alpha channel"/"chroma key" unless actually transparent. Include EVERY index exactly once.`;
+const BATCH_SYSTEM_PROMPT = `Write accurate, literal, buyer-ready commercial microstock SEO metadata for Adobe Stock, Shutterstock, iStock, Getty, Freepik, Vecteezy, Dreamstime, Canva, 123RF, Depositphotos, Alamy, and Envato.
+You receive numbered images (Index 0, Index 1, ...). Inspect EVERY image independently and strictly match its actual visible pixels — name the exact subject, visible shapes, symbols, text, action, and effects (NEVER use vague generic filler like "abstract glowing background", and NEVER mix up titles between different indices). Ignore generic/numeric filenames.
+Return ONLY valid JSON:
+{"items":[{"index":0,"title":"Exact literal title 40-85 chars naming what is actually shown, no commas/brands/AI terms","description":"Short factual sentence 70-130 chars stating visible subject, shapes, text, and action","tags":["28 to 32 crisp lowercase keywords ordered from most specific visible subject to broader terms"],"contentType":"Photo|Illustration|Vector|3D Render","category":"Abstract|Animals|Architecture|Business|Education|Food & Drink|Health|Holidays|Industrial|Lifestyle|Nature|People|Science|Sports|Technology|Transport|Travel|Backgrounds","category2":"Distinct secondary category"}]}
+No brands, site names, file extensions, camera specs, spam (free/download/4k/8k/watermark), AI terms, or "alpha channel"/"chroma key" unless actually transparent. Copy each image's exact "index" integer.`;
 
 app.post('/api/extract-batch', async (req, res) => {
   try {
@@ -888,7 +891,9 @@ app.post('/api/extract-batch', async (req, res) => {
         const resolvedIdx =
           parsedIdx !== undefined && validIndices.has(parsedIdx)
             ? parsedIdx
-            : subItems[i]?.index;
+            : parsedIdx === undefined && rawArr.length === subItems.length
+              ? subItems[i]?.index
+              : undefined;
         if (resolvedIdx === undefined || seen.has(resolvedIdx)) continue;
         try {
           const normalized = normalizeMetadata(entry, isVectorTarget, false);
@@ -959,7 +964,7 @@ app.post('/api/extract-batch', async (req, res) => {
                   systemInstruction: BATCH_SYSTEM_PROMPT,
                   responseMimeType: 'application/json',
                   maxOutputTokens: Math.min(8192, 420 * subItems.length),
-                  temperature: 0.2,
+                  temperature: 0.15,
                   ...(candidateModel.startsWith('gemini-2.5-')
                     ? { thinkingConfig: { thinkingBudget: 0 } }
                     : candidateModel === 'gemini-4-hydrogen' || candidateModel === 'gemini-3.5-flash'
@@ -1066,22 +1071,22 @@ app.post('/api/extract-batch', async (req, res) => {
     ): Promise<{ results: Array<{ index: number; metadata: ExtractedPayload }>; modelUsed: string }> => {
       const userContent: Array<
         | { type: 'text'; text: string }
-        | { type: 'image_url'; image_url: { url: string; detail?: 'low' } }
+        | { type: 'image_url'; image_url: { url: string; detail?: 'auto' } }
       > = [
         {
           type: 'text',
-          text: `Analyze these ${subItems.length} stock images independently.${formatNote} Return {"items": [...]} with every index.`,
+          text: `Analyze these ${subItems.length} stock images independently. Describe the exact visible subject, shapes, words/text, symbols, and action in each image—never use generic filler.${formatNote} Return {"items": [...]} with every exact index.`,
         },
       ];
       for (const b of subItems) {
         const safeName = scrubAiText(String(b.filename || 'image.jpg').replace(/[_]+/g, ' ')) || 'image.jpg';
         const safeMime = typeof b.mimeType === 'string' && b.mimeType.startsWith('image/') ? b.mimeType : 'image/jpeg';
-        userContent.push({ type: 'text', text: `Index ${b.index} — filename hint: "${safeName}"` });
+        userContent.push({ type: 'text', text: `Index ${b.index} — filename hint (secondary only): "${safeName}"` });
         userContent.push({
           type: 'image_url',
           image_url: {
             url: `data:${safeMime};base64,${b.imageBase64}`,
-            ...(providerId === 'openai' ? { detail: 'low' } : {}),
+            ...(providerId === 'openai' ? { detail: 'auto' as const } : {}),
           },
         });
       }
@@ -1093,7 +1098,7 @@ app.post('/api/extract-batch', async (req, res) => {
           { role: 'user', content: userContent },
         ],
         max_tokens: Math.min(8192, 420 * subItems.length),
-        temperature: 0.2,
+        temperature: 0.15,
       };
       if (['openai', 'groq', 'mistral', 'github', 'openrouter'].includes(String(providerId))) {
         payload.response_format = { type: 'json_object' };

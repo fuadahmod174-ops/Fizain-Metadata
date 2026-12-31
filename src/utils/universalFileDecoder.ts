@@ -49,8 +49,8 @@ function encodeCanvasToJpegBase64(
   source: CanvasImageSource,
   srcW: number,
   srcH: number,
-  maxDim = 320,
-  quality = 0.5
+  maxDim = 512,
+  quality = 0.72
 ): string {
   const safeW = Math.max(1, srcW);
   const safeH = Math.max(1, srcH);
@@ -75,7 +75,7 @@ function encodeCanvasToJpegBase64(
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, canvasW, canvasH);
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'low';
+    ctx.imageSmoothingQuality = 'medium';
     const offsetX = Math.floor((canvasW - drawW) / 2);
     const offsetY = Math.floor((canvasH - drawH) / 2);
     ctx.drawImage(source, offsetX, offsetY, drawW, drawH);
@@ -90,8 +90,8 @@ function encodeCanvasToJpegBase64(
 async function decodeBitmapBlobToBase64(
   blob: Blob,
   minDim = 32,
-  maxDim = 320,
-  quality = 0.5
+  maxDim = 512,
+  quality = 0.72
 ): Promise<{ base64: string; width: number; height: number } | null> {
   let bmp: ImageBitmap | null = null;
   try {
