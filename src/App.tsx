@@ -51,6 +51,7 @@ import {
   clearModeMediaFromStorage,
   deleteMediaFilesFromStorage,
   makeMediaStorageId,
+  registerSessionFilePointer,
   setActiveR2SessionForMode,
   startR2SessionForMode,
   uploadFolderFilesToR2InBackground,
@@ -521,6 +522,31 @@ function WorkspaceApp() {
   const settingsHydratedUidRef = useRef<string | null>(null);
   const lastSavedSettingsJsonRef = useRef<string>('');
   const settingsSaveTimerRef = useRef<number | null>(null);
+  const outputPrefsRef = useRef<Record<WorkspaceMode, { includeCsv: boolean; includeExif: boolean }>>({
+    image: { includeCsv, includeExif },
+    video: { includeCsv: videoIncludeCsv, includeExif: videoIncludeExif },
+  });
+  outputPrefsRef.current = {
+    image: { includeCsv, includeExif },
+    video: { includeCsv: videoIncludeCsv, includeExif: videoIncludeExif },
+  };
+  const liveFilesRef = useRef<Record<WorkspaceMode, Array<DetectedImageFile | DetectedVideoFile>>>({
+    image: files,
+    video: videoFiles,
+  });
+  liveFilesRef.current = {
+    image: files,
+    video: videoFiles,
+  };
+  const handleDownloadCsvsForModeRef = useRef<
+    | ((
+        mode: WorkspaceMode,
+        itemsToExport?: ExtractedMetadataItem[],
+        durationOverride?: number,
+        options?: { keepRawOnFailed?: boolean; sourceFiles?: BatchInputFile[] }
+      ) => Promise<void>)
+    | null
+  >(null);
 
   const applyAccountSettingsToState = useCallback((settings: AccountSettings) => {
     setWorkspaceMode(settings.workspaceMode);
@@ -1826,7 +1852,8 @@ function WorkspaceApp() {
       sessionIdsToDelete: Array<string | undefined> = [],
       protectedExportSessionId?: string
     ) => {
-      uploadTokenRef.current[mode] += 1;
+      const purgeToken = uploadTokenRef.current[mode] + 1;
+      uploadTokenRef.current[mode] = purgeToken;
       setUploadProgressByMode((prev) => ({ ...prev, [mode]: null }));
       await waitForSessionUploads(mode);
 
@@ -1839,26 +1866,33 @@ function WorkspaceApp() {
         )
       );
 
+      // Always clean up the finished export's own raw R2 session IDs
+      const isStillSameSession = uploadTokenRef.current[mode] === purgeToken;
+
       for (const id of uniqueIds) {
         clearInMemoryMediaForMode(mode, id);
       }
-      if (uniqueIds.length === 0) {
-        clearInMemoryMediaForMode(mode);
-      }
 
-      if (mode === 'video') {
-        setVideoFiles([]);
-        setVideoResults((prev) => prev.map((r) => ({ ...r, mediaStorageId: undefined })));
-      } else {
-        clearImagePreviewCache();
-        setFiles([]);
-        setResults((prev) => prev.map((r) => ({ ...r, mediaStorageId: undefined })));
+      if (isStillSameSession) {
+        if (uniqueIds.length === 0) {
+          clearInMemoryMediaForMode(mode);
+        }
+
+        if (mode === 'video') {
+          setVideoFiles([]);
+          setVideoResults((prev) => prev.map((r) => ({ ...r, mediaStorageId: undefined })));
+        } else {
+          clearImagePreviewCache();
+          setFiles([]);
+          setResults((prev) => prev.map((r) => ({ ...r, mediaStorageId: undefined })));
+        }
       }
 
       await Promise.allSettled([
         ...uniqueIds.map((id) => cleanupR2TempSession(id)),
-        clearModeMediaFromStorage(mode),
-        clearPersistedThumbsForMode(mode),
+        ...(isStillSameSession
+          ? [clearModeMediaFromStorage(mode), clearPersistedThumbsForMode(mode)]
+          : []),
       ]);
     },
     []
@@ -1941,25 +1975,72 @@ function WorkspaceApp() {
     mode: WorkspaceMode,
     itemsToExport?: ExtractedMetadataItem[],
     durationOverride?: number,
-    options?: { keepRawOnFailed?: boolean }
+    options?: { keepRawOnFailed?: boolean; sourceFiles?: BatchInputFile[] }
   ) => {
     const isVideo = mode === 'video';
-    const exportItems = itemsToExport ?? (isVideo ? videoResults : results);
+    const baseExportItems = itemsToExport ?? (isVideo ? videoResults : results);
     const platforms = isVideo ? videoSelectedPlatforms : selectedPlatforms;
     const formats = isVideo ? videoTargetFormats : targetFormats;
     const folder = isVideo ? videoFolderName : folderName;
     const totalCount = isVideo ? videoFiles.length : files.length;
     const durationSec = durationOverride ?? (isVideo ? videoElapsedSeconds : elapsedSeconds);
 
-    if (exportItems.length === 0 || platforms.length === 0 || formats.length === 0 || isExporting) {
+    if (baseExportItems.length === 0 || platforms.length === 0 || formats.length === 0 || isExporting) {
       return;
     }
 
-    const wantsCsv = isVideo ? videoIncludeCsv : includeCsv;
-    const wantsExif = isVideo ? videoIncludeExif : includeExif;
-    const hasRawMedia = exportItems.some((item) => Boolean(item.mediaStorageId));
+    // Always read the latest checkbox toggles (immune to stale closures inside async batch callbacks)
+    const livePrefs = outputPrefsRef.current[mode];
+    const wantsCsv = livePrefs.includeCsv;
+    const wantsExif = livePrefs.includeExif;
     const currentSess = r2SessionRef.current[mode];
     const rawSessionId = currentSess?.rawSessionId || currentSess?.sessionId;
+
+    // Ensure any live local File objects are registered in session memory before EXIF embedding runs
+    let exportItems = baseExportItems;
+    if (wantsExif) {
+      const filesByStorageId = new Map<string, File>();
+      const filesByName = new Map<string, { file: File; storageId?: string }>();
+
+      const registerCandidate = (file: File | undefined, name: string, storageId?: string) => {
+        if (!file || file.size === 0) return;
+        if (storageId) {
+          filesByStorageId.set(storageId, file);
+          registerSessionFilePointer(storageId, mode, file, rawSessionId);
+        }
+        const lowerName = name.toLowerCase();
+        if (!filesByName.has(lowerName)) {
+          filesByName.set(lowerName, { file, storageId });
+        }
+      };
+
+      for (const entry of options?.sourceFiles ?? []) {
+        if (entry instanceof File) {
+          registerCandidate(entry, entry.name);
+        } else {
+          registerCandidate(entry.file, entry.name, entry.storageId);
+        }
+      }
+      for (const entry of liveFilesRef.current[mode] ?? []) {
+        registerCandidate(entry.file, getDetectedFileName(entry), entry.storageId);
+      }
+
+      exportItems = baseExportItems.map((item) => {
+        const sid = item.mediaStorageId;
+        if (sid && filesByStorageId.has(sid)) {
+          return item;
+        }
+        const byName = filesByName.get(item.originalFilename.toLowerCase());
+        if (byName) {
+          const resolvedSid = sid || byName.storageId || makeMediaStorageId(mode, 0, item.originalFilename);
+          registerSessionFilePointer(resolvedSid, mode, byName.file, rawSessionId);
+          return sid === resolvedSid ? item : { ...item, mediaStorageId: resolvedSid };
+        }
+        return item;
+      });
+    }
+
+    const hasRawMedia = exportItems.some((item) => Boolean(item.mediaStorageId));
     const shouldEmbedMedia = wantsExif && hasRawMedia;
     const shouldSaveZipToR2 = true;
     const exportSessionId = createR2ExportSessionId(mode);
@@ -2079,7 +2160,9 @@ function WorkspaceApp() {
 
       const isCsvOnlyExport = outcome.embeddedMediaCount === 0;
       const embeddedNote = isCsvOnlyExport
-        ? ' (original-name CSVs only — no EXIF / embedded media)'
+        ? wantsExif
+          ? ' (EXIF source files unavailable — exported CSVs only)'
+          : ' (original-name CSVs only — no EXIF / embedded media)'
         : outcome.fileCount === 0
           ? ` (${outcome.embeddedMediaCount} embedded ${isVideo ? 'videos' : 'images'} only)`
           : ` + ${outcome.embeddedMediaCount} embedded ${isVideo ? 'videos' : 'images'}`;
@@ -2128,6 +2211,7 @@ function WorkspaceApp() {
       setExportProgress(null);
     }
   };
+  handleDownloadCsvsForModeRef.current = handleDownloadCsvsForMode;
 
   const handleDownloadAllZipsInExport = useCallback(
     async (entry: SavedGeneratedExport) => {
@@ -2493,8 +2577,10 @@ function WorkspaceApp() {
           }
 
           if (finalResults.length > 0) {
-            await handleDownloadCsvsForMode(mode, finalResults, outcome.durationSeconds, {
+            const downloadFn = handleDownloadCsvsForModeRef.current ?? handleDownloadCsvsForMode;
+            await downloadFn(mode, finalResults, outcome.durationSeconds, {
               keepRawOnFailed: outcome.failedFiles.length > 0,
+              sourceFiles: targetFiles,
             });
           } else {
             const completedAt = Date.now();
@@ -2554,6 +2640,8 @@ function WorkspaceApp() {
       elapsedSeconds,
       folderName,
       hasServerGeminiKey,
+      includeCsv,
+      includeExif,
       persistSessionUpdate,
       results,
       retriesCount,
@@ -2564,6 +2652,8 @@ function WorkspaceApp() {
       useServerFallback,
       videoElapsedSeconds,
       videoFolderName,
+      videoIncludeCsv,
+      videoIncludeExif,
       videoResults,
       videoRetriesCount,
       videoSelectedPlatforms,

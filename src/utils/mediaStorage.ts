@@ -19,6 +19,7 @@ interface StoredMediaRecord {
   file: File;
   size: number;
   updatedAt: number;
+  sessionId?: string;
 }
 
 const sessionFileRegistry = new Map<string, StoredMediaRecord>();
@@ -66,13 +67,20 @@ export function getR2ObjectRef(id: string): R2StoredObjectRef | undefined {
   return r2ObjectRegistry.get(id);
 }
 
-export function registerSessionFilePointer(id: string, mode: StoredMediaMode, file: File): void {
+export function registerSessionFilePointer(
+  id: string,
+  mode: StoredMediaMode,
+  file: File,
+  sessionId?: string
+): void {
+  const existing = sessionFileRegistry.get(id);
   sessionFileRegistry.set(id, {
     id,
     mode,
     file,
     size: file.size,
     updatedAt: Date.now(),
+    sessionId: sessionId || existing?.sessionId || activeR2Sessions[mode] || undefined,
   });
 }
 
@@ -211,7 +219,7 @@ export function uploadFolderFilesToR2InBackground(params: {
 
   activeR2Sessions[mode] = sessionId;
   for (const item of items) {
-    registerSessionFilePointer(item.storageId, mode, item.file);
+    registerSessionFilePointer(item.storageId, mode, item.file, sessionId);
   }
 
   let cursor = 0;
@@ -300,7 +308,10 @@ export async function deleteMediaFilesFromStorage(ids: string[]): Promise<void> 
 
 export function clearInMemoryMediaForMode(mode: StoredMediaMode, rawSessionId?: string): void {
   for (const [k, rec] of sessionFileRegistry.entries()) {
-    if (rec.mode === mode) sessionFileRegistry.delete(k);
+    if (rec.mode !== mode) continue;
+    if (!rawSessionId || !rec.sessionId || rec.sessionId === rawSessionId) {
+      sessionFileRegistry.delete(k);
+    }
   }
   if (rawSessionId) {
     for (const [id, ref] of r2ObjectRegistry.entries()) {

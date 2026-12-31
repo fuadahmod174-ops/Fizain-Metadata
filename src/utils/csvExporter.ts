@@ -1562,7 +1562,13 @@ async function prepareEmbeddedBlobSafe(
 ): Promise<Blob | null> {
   if (!task.item.mediaStorageId) return null;
   const storedFile = await getMediaFileFromStorage(task.item.mediaStorageId);
-  if (!storedFile) return null;
+  if (!storedFile) {
+    console.warn('EXIF embed skipped — source file not found in session or R2:', {
+      storageId: task.item.mediaStorageId,
+      filename: task.item.originalFilename,
+    });
+    return null;
+  }
 
   try {
     return await embedMetadataIntoMediaFile(
