@@ -1485,17 +1485,17 @@ function buildUniqueMediaTasks(
       hasAnyStoredMedia && !useOriginalFilenames,
       useOriginalFilenames
     );
-    const hasRenamedRows = precomputed.some(
-      (r) => r.fname.toLowerCase() !== r.originalFname.toLowerCase()
-    );
 
     if (includeCsv) {
       for (const pid of uniquePlatformIds) {
         const info = platformCatalog.find((p) => p.id === pid);
         const suffix = info?.fileSuffix ?? pid;
         const platformFolder = getPlatformFolderName(pid, info);
+        const embeddedSubfolder = hasAnyStoredMedia
+          ? `Embedded Csv & Media/${platformFolder}`
+          : platformFolder;
         const filename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, false);
-        const csvKey = `${platformFolder.toLowerCase()}::${filename.toLowerCase()}`;
+        const csvKey = `${embeddedSubfolder.toLowerCase()}::${filename.toLowerCase()}`;
         if (!writtenCsvKeys.has(csvKey)) {
           writtenCsvKeys.add(csvKey);
           const content = buildPlatformCsvFromPrecomputed(
@@ -1504,13 +1504,13 @@ function buildUniqueMediaTasks(
             mediaMode,
             useOriginalFilenames
           );
-          csvFiles.push({ filename, content, subfolder: platformFolder });
+          csvFiles.push({ filename, content, subfolder: embeddedSubfolder });
         }
 
-        // Only when BOTH CSV and embedded EXIF media are included (and files were renamed)
-        // add a matching original-filename CSV inside that platform's /orig subfolder.
-        if (includeOriginalFilenameCsvs && hasAnyStoredMedia && hasRenamedRows) {
-          const origSubfolder = `${platformFolder}/orig`;
+        // When BOTH CSV and embedded EXIF media are included, group all original-filename
+        // platform folders together inside "Original Csv/" at the ZIP root.
+        if (includeOriginalFilenameCsvs && hasAnyStoredMedia) {
+          const origSubfolder = `Original Csv/${platformFolder}`;
           const origFilename = buildCleanCsvFilename(safeBase, suffix, fmt, mediaMode, true);
           const origKey = `${origSubfolder.toLowerCase()}::${origFilename.toLowerCase()}`;
           if (!writtenCsvKeys.has(origKey)) {
@@ -1691,7 +1691,27 @@ export async function downloadSelectedPlatformCsvs(
 
   let totalEmbedded = 0;
   let completedTasks = 0;
-  const mediaFolder = mediaTasks.length > 0 ? zip.folder('Media') || zip : null;
+  const mediaFolder =
+    mediaTasks.length > 0 ? zip.folder('Embedded Csv & Media') || zip : null;
+
+  if (hasAnyStoredMedia) {
+    const readmeLines = [
+      'Fizain Metadata Export Guide',
+      '============================',
+      '',
+      '- Embedded files and their matching CSVs are in "Embedded Csv & Media".',
+      '  Each platform folder inside contains CSVs matching the embedded media filenames in that folder.',
+      '',
+      ...(includeOriginalFilenameCsvs
+        ? [
+            '- Original CSV files are in "Original Csv".',
+            '  Each platform folder inside contains CSVs matching your original uploaded filenames.',
+          ]
+        : ['- No original-filename CSV folder was included for this export.']),
+      '',
+    ];
+    zip.file('Read me.txt', readmeLines.join('\r\n'));
+  }
 
   // Process media in bounded parallel waves so packaging stays fast without spiking memory
   const WAVE_SIZE = mediaMode === 'video' ? 6 : 20;

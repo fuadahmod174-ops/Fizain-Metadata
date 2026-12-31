@@ -642,7 +642,7 @@ export function FolderExportSection({
             </div>
             <span className="text-[10px] text-zinc-500">
               {includeExif
-                ? '1 ZIP (EXIF + renamed & orig/ CSVs)'
+                ? '1 ZIP (Embedded Csv & Media + Original Csv + Read me)'
                 : 'Original-name CSVs only (no embedded CSV or media)'}
             </span>
           </div>
@@ -657,14 +657,14 @@ export function FolderExportSection({
             }`}
           >
             {!includeExif
-              ? 'CSV-only mode: creates only original-filename CSVs inside short platform folders (e.g. Adobe Stock/, Shutterstock/) — no separate embedded-file CSV, orig/ folder, or EXIF media.'
+              ? 'CSV-only mode: creates only original-filename CSVs inside short platform folders (e.g. Adobe Stock/, Shutterstock/) — no separate embedded-file CSV, Original Csv folder, or EXIF media.'
               : targetFormats.length > 1
-                ? `Multi-format export enabled (${targetFormats.length} formats): puts embedded images in Media/, renamed CSVs in platform folders, and orig/ CSVs inside one ZIP (${targetFormats
+                ? `Multi-format export enabled (${targetFormats.length} formats): puts embedded images & platform CSVs in "Embedded Csv & Media/", all original-name platform CSVs in "Original Csv/", plus "Read me.txt" (${targetFormats
                     .map((f) => (f === 'original' ? 'Jpg/Jpeg' : f))
                     .join(', ')}).`
                 : targetFormats[0] === 'original'
-                  ? 'Groups embedded-name CSVs into short platform folders (e.g. Adobe Stock/, Shutterstock/) with orig/ CSVs and Media/ inside one ZIP.'
-                  : `Converts CSV and embedded image filenames to .${targetFormats[0]} (plus orig/ CSVs) inside one single ZIP folder.`}
+                  ? 'Creates "Embedded Csv & Media/" (platform CSV folders + embedded images), "Original Csv/" (all original-name platform folders), and "Read me.txt" inside one ZIP.'
+                  : `Converts CSV and embedded image filenames to .${targetFormats[0]} in "Embedded Csv & Media/", keeps original-name platform CSVs in "Original Csv/", plus "Read me.txt".`}
           </p>
         </div>
       </div>
